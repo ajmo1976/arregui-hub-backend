@@ -59,6 +59,9 @@ class DailyLog(BaseAuditModel, table=True):
     delivery_dinner: int = Field(default=0)
     delivery_night: int = Field(default=0)
     observations: Optional[str] = None
+    
+    service_category_id: Optional[int] = Field(default=None, foreign_key="service_category.id")
+    structured_data: Optional[Dict] = Field(default={}, sa_column=Column(JSON))
 
 class Client(BaseAuditModel, table=True):
     __tablename__: str = "client"

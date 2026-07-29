@@ -11,6 +11,8 @@ class DailyLogBase(BaseModel):
     delivery_night: int = 0
     delivery_revenue: float = 0.0
     observations: Optional[str] = None
+    service_category_id: Optional[int] = None
+    structured_data: Optional[dict] = {}
 
 class DailyLogCreate(DailyLogBase):
     pass
@@ -23,6 +25,8 @@ class DailyLogUpdate(BaseModel):
     delivery_night: Optional[int] = None
     delivery_revenue: Optional[float] = None
     observations: Optional[str] = None
+    service_category_id: Optional[int] = None
+    structured_data: Optional[dict] = None
 
 class DailyLogRead(DailyLogBase):
     id: int

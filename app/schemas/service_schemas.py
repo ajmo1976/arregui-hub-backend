@@ -58,6 +58,8 @@ class ServiceDetailBase(BaseModel):
     observations: Optional[str] = None
     estimated_amount: float
     selected_items: Optional[List[dict]] = None
+    service_category_id: Optional[int] = None
+    structured_data: Optional[dict] = None
 
 class ServiceDetailCreate(ServiceDetailBase):
     pass

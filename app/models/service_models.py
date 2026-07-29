@@ -3,6 +3,12 @@ from datetime import datetime
 from sqlmodel import SQLModel, Field, Relationship, Column, JSON
 from .base_models import BaseAuditModel
 
+class ServiceCategory(BaseAuditModel, table=True):
+    __tablename__: str = "service_category"
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str = Field(unique=True, index=True)
+    code: str = Field(unique=True, index=True)
+
 class CateringCategory(BaseAuditModel, table=True):
     __tablename__: str = "catering_category"
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -63,3 +69,6 @@ class ServiceDetail(BaseAuditModel, table=True):
     estimated_amount: float = Field(default=0.0)
     
     selected_items: Optional[List[dict]] = Field(default=None, sa_column=Column(JSON))
+    
+    service_category_id: Optional[int] = Field(default=None, foreign_key="service_category.id")
+    structured_data: Optional[dict] = Field(default={}, sa_column=Column(JSON))
