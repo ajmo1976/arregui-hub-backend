@@ -285,6 +285,8 @@ def create_service_event(
     for detail_in in event_in.details:
         detail_dict = detail_in.model_dump()
         resolved_detail_dict = resolve_detail_prices(detail_dict, session)
+        cat_id = 2 if db_event.company == 'Planificación' else 1
+        resolved_detail_dict["service_category_id"] = cat_id
         db_detail = ServiceDetail(
             **resolved_detail_dict,
             event_id=db_event.id,
@@ -488,6 +490,8 @@ def update_service_event(
             d.pop("id", None)
             d.pop("event_id", None)
             resolved_d = resolve_detail_prices(d, session)
+            cat_id = 2 if db_event.company == 'Planificación' else 1
+            resolved_d["service_category_id"] = cat_id
             new_detail = ServiceDetail(**resolved_d)
             new_detail.created_by = current_user.id
             new_details.append(new_detail)

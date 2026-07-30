@@ -18,7 +18,7 @@ class MealType(str, Enum):
 class MealPrice(BaseAuditModel, table=True):
     __tablename__: str = "meal_price"
     id: Optional[int] = Field(default=None, primary_key=True)
-    type: MealType = Field(default=MealType.ESTANDAR)
+    type: str = Field(default="ESTANDAR", index=True)
     price: float = Field(default=0.0)
     effective_date: date = Field(default_factory=date.today)
 
@@ -60,7 +60,7 @@ class DailyLog(BaseAuditModel, table=True):
     delivery_night: int = Field(default=0)
     observations: Optional[str] = None
     
-    service_category_id: Optional[int] = Field(default=None, foreign_key="service_category.id")
+    service_category_id: Optional[int] = Field(default=2, foreign_key="service_category.id")
     structured_data: Optional[Dict] = Field(default={}, sa_column=Column(JSON))
 
 class Client(BaseAuditModel, table=True):
