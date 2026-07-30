@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlmodel import Session, select
+from sqlmodel import Session, select, or_
 from typing import Any, List
 from datetime import datetime
 from ...db import get_session
@@ -232,7 +232,13 @@ def get_service_events(
     else:
         statement = select(ServiceEvent, User.full_name.label("gestor_name"))\
             .join(User, ServiceEvent.created_by == User.id, isouter=True)\
-            .where(ServiceEvent.created_by == current_user.id)\
+            .where(
+                or_(
+                    ServiceEvent.created_by == current_user.id,
+                    ServiceEvent.company == 'Planificación',
+                    ServiceEvent.cost_center.in_(['CEP', 'Metropolitano', 'Territorio Metropolitano', 'Servicios Especiales'])
+                )
+            )\
             .order_by(ServiceEvent.created_at.desc())\
             .offset(skip).limit(limit)
         results = session.exec(statement).all()
@@ -364,7 +370,13 @@ def get_service_event(
     if not event:
         raise HTTPException(status_code=404, detail="Service event not found")
     
-    if not current_user.is_superuser and event.created_by != current_user.id:
+    is_allowed = (
+        current_user.is_superuser or
+        event.created_by == current_user.id or
+        event.company == 'Planificación' or
+        event.cost_center in ['CEP', 'Metropolitano', 'Territorio Metropolitano', 'Servicios Especiales']
+    )
+    if not is_allowed:
         raise HTTPException(status_code=403, detail="No tiene permisos para ver este servicio")
     
     # Fetch gestor name
@@ -393,7 +405,13 @@ def update_service_event(
     if not db_event:
         raise HTTPException(status_code=404, detail="Service event not found")
     
-    if not current_user.is_superuser and db_event.created_by != current_user.id:
+    is_allowed = (
+        current_user.is_superuser or
+        db_event.created_by == current_user.id or
+        db_event.company == 'Planificación' or
+        db_event.cost_center in ['CEP', 'Metropolitano', 'Territorio Metropolitano', 'Servicios Especiales']
+    )
+    if not is_allowed:
         raise HTTPException(status_code=403, detail="No tiene permisos para modificar este servicio")
     
     # --- Detección de Cambios ---
@@ -558,7 +576,13 @@ def delete_service_event(
     if not event:
         raise HTTPException(status_code=404, detail="Service event not found")
     
-    if not current_user.is_superuser and event.created_by != current_user.id:
+    is_allowed = (
+        current_user.is_superuser or
+        event.created_by == current_user.id or
+        event.company == 'Planificación' or
+        event.cost_center in ['CEP', 'Metropolitano', 'Territorio Metropolitano', 'Servicios Especiales']
+    )
+    if not is_allowed:
         raise HTTPException(status_code=403, detail="No tiene permisos para eliminar este servicio")
     
     # Store data for email before deleting (including details for final report)
