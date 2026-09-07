@@ -16,9 +16,6 @@ from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
 from ...core.security import get_password_hash
 import time
-import logging
-
-logger = logging.getLogger(__name__)
 
 # Rate limiting for Brute Force protection
 MAX_LOGIN_ATTEMPTS = 5
@@ -208,8 +205,7 @@ def google_login(
     try:
         idinfo = id_token.verify_oauth2_token(
             token, google_requests.Request(), 
-            settings.GOOGLE_CLIENT_ID,
-            clock_skew_in_seconds=10
+            settings.GOOGLE_CLIENT_ID
         )
         
         email = idinfo['email']
@@ -260,11 +256,8 @@ def google_login(
             ),
             "token_type": "bearer",
         }
-    except ValueError as e:
-        logger.error(f"Google login validation error: {e}")
-        import traceback
-        logger.error(traceback.format_exc())
-        raise HTTPException(status_code=403, detail=f"Invalid Google token: {str(e)}")
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Invalid Google token")
 
 @router.get("/me", response_model=UserRead)
 def read_user_me(

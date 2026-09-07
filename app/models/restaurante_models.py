@@ -1,6 +1,8 @@
 from typing import Optional, List, Dict, Any
 from datetime import datetime, date
 from sqlmodel import SQLModel, Field, Relationship, Column, JSON
+from sqlalchemy import Column as SAColumn
+from sqlalchemy.dialects.postgresql import JSONB
 from enum import Enum
 from .base_models import BaseAuditModel
 
@@ -11,14 +13,10 @@ class RequestStatus(str, Enum):
     COMPLETADA = "Completada"
     CANCELADA = "Cancelada"
 
-class MealType(str, Enum):
-    ESTANDAR = "ESTANDAR"
-    SOBRE_CENA = "SOBRE_CENA"
-
 class MealPrice(BaseAuditModel, table=True):
     __tablename__: str = "meal_price"
     id: Optional[int] = Field(default=None, primary_key=True)
-    type: str = Field(default="ESTANDAR", index=True)
+    type: str = Field(default="ESTANDAR")
     price: float = Field(default=0.0)
     effective_date: date = Field(default_factory=date.today)
 
@@ -51,7 +49,8 @@ class CateringRequest(BaseAuditModel, table=True):
 class DailyLog(BaseAuditModel, table=True):
     __tablename__: str = "daily_log"
     id: Optional[int] = Field(default=None, primary_key=True)
-    log_date: date = Field(unique=True, index=True)
+    service_category_id: Optional[int] = Field(default=None, foreign_key="catering_category.id", index=True)
+    log_date: date = Field(index=True)
     lunch_sold: int = Field(default=0)
     breakfast_revenue: float = Field(default=0.0)
     delivery_revenue: float = Field(default=0.0)
@@ -59,9 +58,7 @@ class DailyLog(BaseAuditModel, table=True):
     delivery_dinner: int = Field(default=0)
     delivery_night: int = Field(default=0)
     observations: Optional[str] = None
-    
-    service_category_id: Optional[int] = Field(default=2, foreign_key="service_category.id")
-    structured_data: Optional[Dict] = Field(default={}, sa_column=Column(JSON))
+    structured_data: Optional[Dict[str, Any]] = Field(default=None, sa_column=Column(JSON))
 
 class Client(BaseAuditModel, table=True):
     __tablename__: str = "client"

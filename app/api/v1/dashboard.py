@@ -19,29 +19,29 @@ def get_meal_price_at_date(session: Session, target_date: date, meal_type: str =
     cache_key = f"{target_date}_{meal_type}"
     if cache_key in _price_cache:
         return _price_cache[cache_key]
-        
+    
+    # Try exact type match first
     statement = select(MealPrice).where(
         and_(
-            func.lower(MealPrice.type) == func.lower(meal_type),
+            MealPrice.type == meal_type,
             MealPrice.effective_date <= target_date
         )
     ).order_by(MealPrice.effective_date.desc(), MealPrice.id.desc())
     price_entry = session.exec(statement).first()
     
-    if not price_entry and meal_type.lower() == "almuerzo_comedor":
-        # Fallback to legacy ESTANDAR
-        statement = select(MealPrice).where(
+    # Fallback: if 'almuerzo_comedor' not found, try legacy 'ESTANDAR' type
+    if not price_entry and meal_type == "almuerzo_comedor":
+        fallback_stmt = select(MealPrice).where(
             and_(
-                func.lower(MealPrice.type).in_(["estandar", "estándar"]),
+                MealPrice.type == "ESTANDAR",
                 MealPrice.effective_date <= target_date
             )
         ).order_by(MealPrice.effective_date.desc(), MealPrice.id.desc())
-        price_entry = session.exec(statement).first()
-        
+        price_entry = session.exec(fallback_stmt).first()
+    
     price = price_entry.price if price_entry else 0.0
     _price_cache[cache_key] = price
     return price
-
 
 @router.get("/summary")
 def get_dashboard_summary(
@@ -118,105 +118,29 @@ def get_dashboard_summary(
         d_rev = 0.0
         l_count = 0
         for l in logs:
-            if l.service_category_id == 2:
-                p_std = get_meal_price_at_date(session, l.log_date, "almuerzo_comedor")
-                p_night = get_meal_price_at_date(session, l.log_date, "sm_sobre_cenas")
-                
-                l_rev += (l.lunch_sold * p_std)
-                b_rev += l.breakfast_revenue
-                
-                # Dining room deliveries
-                del_qty_std = (l.delivery_lunch or 0) + (l.delivery_dinner or 0)
-                del_qty_night = (l.delivery_night or 0)
-                d_rev += (del_qty_std * p_std) + (del_qty_night * p_night)
-                
-                l_count += l.lunch_sold + (l.delivery_lunch or 0) + (l.delivery_dinner or 0) + (l.delivery_night or 0)
+            p = get_meal_price_at_date(session, l.log_date)
+            l_rev += (l.lunch_sold * p)
+            b_rev += l.breakfast_revenue
+            d_rev += l.delivery_revenue
+            l_count += l.lunch_sold + (l.delivery_lunch or 0) + (l.delivery_dinner or 0) + (l.delivery_night or 0)
             
         # Services revenue already has the amount in the field, only include closed (Cerrado) or facturado events
-        results = session.exec(
-            select(ServiceDetail, ServiceEvent)
+        s_stats = session.exec(
+            select(func.sum(ServiceDetail.estimated_amount), func.count(ServiceDetail.id))
             .join(ServiceEvent, ServiceDetail.event_id == ServiceEvent.id)
             .where(
                 and_(
                     ServiceDetail.service_date >= s_dt,
                     ServiceDetail.service_date <= e_dt,
-                    func.lower(ServiceEvent.status).in_(["abierto", "pendiente", "aprobado", "en proceso", "cerrado", "facturado", "cobrado"])
+                    func.lower(ServiceEvent.status).in_(["abierto", "pendiente", "aprobado", "en proceso", "cerrado", "facturado", "cobrado"]),
+                    ServiceEvent.company != 'Planificación'
                 )
             )
-        ).all()
+        ).first()
         
-        s_rev = 0.0
-        s_count = 0
+        s_rev = s_stats[0] or 0.0 if s_stats else 0.0
+        s_count = s_stats[1] or 0 if s_stats else 0
         
-        for sd, se in results:
-            s_date_obj = sd.service_date.date()
-            sd_data = sd.structured_data or {}
-            
-            if sd.service_category_id == 2: # REGISTROS
-                cost_center = (se.cost_center or "").strip().lower()
-                
-                # Check for CEP
-                if "cep" in cost_center:
-                    s_cep = int(sd_data.get("sistemasCep") or 0)
-                    s_plc = int(sd_data.get("segPlc") or 0)
-                    s_rui = int(sd_data.get("segRuices") or 0)
-                    s_cen = int(sd_data.get("segCentral") or 0)
-                    
-                    cep_billing = (
-                        (s_cep * get_meal_price_at_date(session, s_date_obj, "sistemas_cep")) +
-                        (s_plc * get_meal_price_at_date(session, s_date_obj, "seguridad_plc")) +
-                        (s_rui * get_meal_price_at_date(session, s_date_obj, "seguridad_ruices")) +
-                        (s_cen * get_meal_price_at_date(session, s_date_obj, "seguridad_central"))
-                    )
-                    d_rev += cep_billing
-                    l_count += (s_cep + s_plc + s_rui + s_cen)
-                    
-                # Check for Metropolitano
-                elif "metropolitano" in cost_center:
-                    plc = int(sd_data.get("plc") or 0)
-                    sm = int(sd_data.get("sm") or 0)
-                    cn_planta = int(sd_data.get("cnPlanta") or 0)
-                    cenas = int(sd_data.get("cenas") or 0)
-                    sc = int(sd_data.get("sc") or 0)
-                    conc = int(sd_data.get("conc") or 0)
-                    cn_ext = int(sd_data.get("cnExt") or 0)
-                    cs_ext = int(sd_data.get("csExt") or 0)
-                    
-                    metro_billing = (
-                        (plc * get_meal_price_at_date(session, s_date_obj, "plc")) +
-                        (sm * get_meal_price_at_date(session, s_date_obj, "sm_almuerzos")) +
-                        (cn_planta * get_meal_price_at_date(session, s_date_obj, "col_norte")) +
-                        (cenas * get_meal_price_at_date(session, s_date_obj, "sm_cenas")) +
-                        (sc * get_meal_price_at_date(session, s_date_obj, "sm_sobre_cenas")) +
-                        (conc * get_meal_price_at_date(session, s_date_obj, "concentrados")) +
-                        (cn_ext * get_meal_price_at_date(session, s_date_obj, "col_norte_ext")) +
-                        (cs_ext * get_meal_price_at_date(session, s_date_obj, "col_sur"))
-                    )
-                    d_rev += metro_billing
-                    l_count += (plc + sm + cn_planta + cenas + sc + conc + cn_ext + cs_ext)
-                    
-                # Check for Quintas / Especiales
-                elif "especiales" in cost_center or "quintas" in cost_center:
-                    ch_data = sd_data.get("choferes") or {}
-                    qu_data = sd_data.get("quintas") or {}
-                    pi_data = sd_data.get("pilotos") or {}
-                    
-                    ch_cenas = int(ch_data.get("cenas") or 0)
-                    qu_cenas = int(qu_data.get("cenas") or 0)
-                    pi_almuerzos = int(pi_data.get("almuerzos") or 0)
-                    
-                    quintas_billing = (
-                        (ch_cenas * get_meal_price_at_date(session, s_date_obj, "cenas_choferes")) +
-                        (qu_cenas * get_meal_price_at_date(session, s_date_obj, "cenas_quintas")) +
-                        (pi_almuerzos * get_meal_price_at_date(session, s_date_obj, "almuerzos_pilotos"))
-                    )
-                    d_rev += quintas_billing
-                    l_count += (ch_cenas + qu_cenas + pi_almuerzos)
-                    
-            elif sd.service_category_id == 1: # SERVICIOS (Custom Catering)
-                s_rev += (sd.estimated_amount or 0.0)
-                s_count += 1
-                    
         return {
             "lunch_revenue": l_rev,
             "breakfast_revenue": b_rev,

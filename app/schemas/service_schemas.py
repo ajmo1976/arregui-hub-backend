@@ -1,4 +1,4 @@
-from typing import Optional, List
+from typing import Optional, List, Dict, Any
 from datetime import datetime
 from pydantic import BaseModel
 
@@ -54,12 +54,12 @@ class ServiceDetailBase(BaseModel):
     service_time: Optional[str] = "Pendiente"
     location: Optional[str] = "Pendiente"
     attendees: int
+    service_category_id: Optional[int] = None
     additional_requirements: Optional[str] = None
     observations: Optional[str] = None
     estimated_amount: float
     selected_items: Optional[List[dict]] = None
-    service_category_id: Optional[int] = None
-    structured_data: Optional[dict] = None
+    structured_data: Optional[Dict[str, Any]] = None
 
 class ServiceDetailCreate(ServiceDetailBase):
     pass
@@ -76,6 +76,7 @@ class ServiceEventBase(BaseModel):
     responsible: str
     cost_center: Optional[str] = None
     company: Optional[str] = None
+    category_id: Optional[int] = None
     status: str = "Abierto"
     status_date: Optional[datetime] = None
     invoice_number: Optional[str] = None
@@ -91,6 +92,7 @@ class ServiceEventUpdate(BaseModel):
     responsible: Optional[str] = None
     cost_center: Optional[str] = None
     company: Optional[str] = None
+    category_id: Optional[int] = None
     status: Optional[str] = None
     status_date: Optional[datetime] = None
     invoice_number: Optional[str] = None

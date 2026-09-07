@@ -1,0 +1,17 @@
+backend/venv/
+backend/__pycache__/
+backend/.pytest_cache/
+backend/.env
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+frontend/.env.local
+.DS_Store
+
+# Credenciales y archivos temporales con secretos
+arreguihub_accessKeys.csv
+backend/ecr_pass.txt
+gitleaks-report.json
+.env
+*.db
+*.csv

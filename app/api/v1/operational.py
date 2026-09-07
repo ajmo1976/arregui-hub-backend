@@ -17,16 +17,20 @@ def get_daily_logs(
     session: Session = Depends(get_session),
     current_user: User = Depends(get_current_user),
     query: Optional[str] = None,
+    category_id: Optional[int] = Query(None),
     skip: int = 0,
     limit: int = 100
 ) -> Any:
     """
-    Retrieve daily logs.
+    Retrieve daily logs, optionally filtered by date query and category_id.
     """
     statement = select(DailyLog)
     if query:
         # Assuming query could be a date string YYYY-MM-DD
         statement = statement.where(func.cast(DailyLog.log_date, func.String).contains(query))
+    
+    if category_id is not None:
+        statement = statement.where(DailyLog.service_category_id == category_id)
     
     statement = statement.order_by(DailyLog.log_date.desc()).offset(skip).limit(limit)
     logs = session.exec(statement).all()
@@ -42,8 +46,14 @@ def create_daily_log(
     """
     Create a new daily log.
     """
-    # Check if a log already exists for this date
-    existing = session.exec(select(DailyLog).where(DailyLog.log_date == log_in.log_date)).first()
+    # Check if a log already exists for this date and category_id
+    stmt = select(DailyLog).where(DailyLog.log_date == log_in.log_date)
+    if log_in.service_category_id is not None:
+        stmt = stmt.where(DailyLog.service_category_id == log_in.service_category_id)
+    else:
+        stmt = stmt.where(DailyLog.service_category_id.is_(None))
+        
+    existing = session.exec(stmt).first()
     if existing:
         raise HTTPException(
             status_code=400,

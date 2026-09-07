@@ -3,12 +3,6 @@ from datetime import datetime
 from sqlmodel import SQLModel, Field, Relationship, Column, JSON
 from .base_models import BaseAuditModel
 
-class ServiceCategory(BaseAuditModel, table=True):
-    __tablename__: str = "service_category"
-    id: Optional[int] = Field(default=None, primary_key=True)
-    name: str = Field(unique=True, index=True)
-    code: str = Field(unique=True, index=True)
-
 class CateringCategory(BaseAuditModel, table=True):
     __tablename__: str = "catering_category"
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -40,8 +34,9 @@ class ServiceEvent(BaseAuditModel, table=True):
     responsible: str = Field(index=True)
     cost_center: Optional[str] = Field(default=None, index=True)
     company: Optional[str] = Field(default=None, index=True)
+    category_id: Optional[int] = Field(default=None, foreign_key="catering_category.id", index=True)
     request_date: datetime = Field(default_factory=datetime.utcnow)
-    status: str = Field(default="Abierto")
+    status: str = Field(default="Abierto", index=True)
     status_date: Optional[datetime] = Field(default_factory=datetime.utcnow)
     whatsapp_message_id: Optional[str] = Field(default=None, index=True, unique=True)
     invoice_number: Optional[str] = Field(default=None, nullable=True)
@@ -50,7 +45,10 @@ class ServiceEvent(BaseAuditModel, table=True):
     
     details: List["ServiceDetail"] = Relationship(
         back_populates="event", 
-        sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+        sa_relationship_kwargs={
+            "cascade": "all, delete-orphan",
+            "order_by": "ServiceDetail.service_date"
+        }
     )
 
 class ServiceDetail(BaseAuditModel, table=True):
@@ -58,8 +56,9 @@ class ServiceDetail(BaseAuditModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     event_id: int = Field(foreign_key="service_event.id")
     event: ServiceEvent = Relationship(back_populates="details")
+    service_category_id: Optional[int] = Field(default=None, foreign_key="catering_category.id", index=True)
     
-    service_date: datetime
+    service_date: datetime = Field(index=True)
     service_time: Optional[str] = Field(default="Pendiente")
     location: Optional[str] = Field(default="Pendiente")
     attendees: int = Field(default=0)
@@ -69,6 +68,4 @@ class ServiceDetail(BaseAuditModel, table=True):
     estimated_amount: float = Field(default=0.0)
     
     selected_items: Optional[List[dict]] = Field(default=None, sa_column=Column(JSON))
-    
-    service_category_id: Optional[int] = Field(default=None, foreign_key="service_category.id")
-    structured_data: Optional[dict] = Field(default={}, sa_column=Column(JSON))
+    structured_data: Optional[dict] = Field(default=None, sa_column=Column(JSON))
