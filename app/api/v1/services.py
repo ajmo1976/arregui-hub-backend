@@ -86,7 +86,7 @@ def resolve_detail_prices(detail_data: dict, session: Session):
             qty = float(item.get("quantity") or 1)
             unit = item.get("unit") or "Unidad"
             
-            multiplier = db_item.units_per_case if (unit == "Caja" and db_item.is_sold_by_case) else 1
+            multiplier = int(db_item.units_per_case or 1) if (unit == "Caja" and db_item.is_sold_by_case) else 1
             item_subtotal = qty * price * multiplier
             total_amount += item_subtotal
         updated_items.append(item)
