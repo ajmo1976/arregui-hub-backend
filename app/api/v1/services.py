@@ -49,7 +49,7 @@ def resolve_detail_prices(detail_data: dict, session: Session):
                 "id": db_service_item.id,
                 "sku": db_service_item.sku,
                 "name": db_service_item.name,
-                "price": db_service_item.price,
+                "price": float(db_service_item.price or 0.0),
                 "quantity": 1,
                 "unit": "Unidad",
                 "is_sold_by_case": db_service_item.is_sold_by_case,
@@ -76,7 +76,7 @@ def resolve_detail_prices(detail_data: dict, session: Session):
         item_id = item.get("id")
         db_item = items_map.get(item_id)
         if db_item:
-            price = db_item.price
+            price = float(db_item.price or 0.0)
             # Overwrite properties in the selected item dict from the database
             item["price"] = price
             item["name"] = db_item.name
