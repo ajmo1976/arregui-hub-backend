@@ -29,6 +29,28 @@ class MovementReasonBase(BaseModel):
     description: Optional[str] = None
     is_active: bool = True
 
+class IslrRetentionConceptBase(BaseModel):
+    code: str
+    description: str
+    retention_percentage: float = 0.0
+    sustraendo: float = 0.0
+    is_active: bool = True
+
+class IslrRetentionConceptCreate(IslrRetentionConceptBase):
+    pass
+
+class IslrRetentionConceptUpdate(BaseModel):
+    code: Optional[str] = None
+    description: Optional[str] = None
+    retention_percentage: Optional[float] = None
+    sustraendo: Optional[float] = None
+    is_active: Optional[bool] = None
+
+class IslrRetentionConceptRead(IslrRetentionConceptBase):
+    id: int
+    class Config:
+        from_attributes = True
+
 class ProviderBase(BaseModel):
     name: str
     ruc: Optional[str] = None
@@ -46,6 +68,10 @@ class ProviderBase(BaseModel):
     # Credit Terms
     credit_days: int = 0
     credit_limit: float = 0.0
+
+    # Tax / Retention Classification (SENIAT)
+    islr_concept_id: Optional[int] = None
+    iva_retention_percentage: float = 0.0
     
     # Compliance Docs
     ruc_doc_url: Optional[str] = None
@@ -67,6 +93,7 @@ class ProductBase(BaseModel):
     min_stock: float = 0.0
     critical_stock: float = 0.0
     control_lots: bool = False
+    is_tax_exempt: bool = False
     image_url: Optional[str] = None
     is_active: bool = True
 
@@ -142,6 +169,7 @@ class ProviderDocumentRead(BaseModel):
 
 class ProviderRead(ProviderBase):
     id: int
+    islr_concept: Optional[IslrRetentionConceptRead] = None
     documents: List[ProviderDocumentRead] = []
     class Config:
         from_attributes = True
@@ -165,14 +193,44 @@ class ProductRead(ProductBase):
     class Config:
         from_attributes = True
 
+class BulkProductCreateItem(BaseModel):
+    client_key: str
+    sku: str
+    name: str
+    cost_price: float = 0.0
+    selling_price: float = 0.0
+    category_id: Optional[int] = None
+    unit_id: Optional[int] = None
+    main_warehouse_id: Optional[int] = None
+    min_stock: float = 5.0
+    critical_stock: float = 2.0
+    is_tax_exempt: bool = False
+
+class BulkProductCreateRequest(BaseModel):
+    items: List[BulkProductCreateItem]
+
+class BulkProductResultItem(BaseModel):
+    client_key: str
+    created: bool
+    product: ProductRead
+
+class BulkProductCreateResponse(BaseModel):
+    created_count: int
+    reused_count: int
+    results: List[BulkProductResultItem]
+
 class MovementRead(MovementBase):
     id: int
     timestamp: datetime
     multiplier: int
     cost_at_time: float
+    total_cost: float = 0.0
     product_name: Optional[str] = None
     product_sku: Optional[str] = None
     product_barcode: Optional[str] = None
+    product_category_id: Optional[int] = None
+    product_category_name: Optional[str] = None
+    product_is_tax_exempt: Optional[bool] = None
     warehouse_name: Optional[str] = None
     user_name: Optional[str] = None
     reason: Optional[MovementReasonRead] = None
@@ -188,6 +246,10 @@ class PurchaseItemCreate(BaseModel):
     tax_percentage: float = 16.0
     lot_number: Optional[str] = None
     expiration_date: Optional[datetime] = None
+    # Optional metadata from AI invoice scan for alias learning
+    provider_code: Optional[str] = None
+    provider_description: Optional[str] = None
+    pack_factor: Optional[float] = 1.0
 
 class PurchaseCreate(BaseModel):
     invoice_date: datetime
@@ -195,13 +257,159 @@ class PurchaseCreate(BaseModel):
     control_number: Optional[str] = None
     document_type: str = "Factura"
     provider_id: int
+    currency: str = "USD"
+    exchange_rate: Optional[float] = None
+    islr_retention: float = 0.0
+    iva_retention: float = 0.0
+    iva_retention_percentage: Optional[float] = None
+    invoice_image_url: Optional[str] = None
+    retention_proof_url: Optional[str] = None
+    notes: Optional[str] = None
     items: List[PurchaseItemCreate]
+
+class ExpenseItemSchema(BaseModel):
+    description: str
+    quantity: float = 1.0
+    unit_price: float = 0.0
+    discount: float = 0.0
+    tax_percentage: float = 16.0
+    total: float = 0.0
+
+class ExpensePurchaseCreate(BaseModel):
+    invoice_date: datetime
+    invoice_number: str
+    control_number: Optional[str] = None
+    document_type: str = "Factura"
+    provider_id: int
+    expense_category: str = "Otros Gastos"
+    currency: str = "USD" # USD | VES (original invoice currency)
+    exchange_rate: Optional[float] = None
+    subtotal_exempt: float = 0.0
+    subtotal_taxable: float = 0.0
+    tax_amount: float = 0.0
+    islr_retention: float = 0.0
+    iva_retention: float = 0.0
+    iva_retention_percentage: Optional[float] = None
+    total_amount: float = 0.0 # Net payable amount in USD (used for accounts payable & KPIs)
+    original_amount: Optional[float] = None # Net payable amount in original currency (e.g., VES)
+    invoice_image_url: Optional[str] = None
+    retention_proof_url: Optional[str] = None
+    expense_items: List[ExpenseItemSchema] = []
+    notes: Optional[str] = None
+    mark_as_paid: bool = False
+    payment_method: Optional[str] = "Transferencia"
+    payment_reference: Optional[str] = None
+
+# --- AI Invoice Parsing Schemas ---
+class ParsedInvoiceItem(BaseModel):
+    provider_code: Optional[str] = None
+    raw_description: str
+    section_category: Optional[str] = None
+    delivery_date: Optional[str] = None
+    raw_uom: Optional[str] = None
+    units_per_pack: int = 1
+    quantity: float = 0.0
+    unit_cost: float = 0.0
+    discount_percentage: float = 0.0
+    discount_amount: float = 0.0
+    tax_percentage: float = 16.0
+    is_exempt: bool = False
+    line_net_total: float = 0.0
+    matched_product_id: Optional[int] = None
+    matched_product_name: Optional[str] = None
+    matched_product_sku: Optional[str] = None
+    matched_product_is_tax_exempt: Optional[bool] = None
+    match_confidence: str = "unmatched" # exact | high | medium | unmatched
+    match_reason: Optional[str] = None
+    suggested_pack_factor: float = 1.0
+    warning: Optional[str] = None
+
+class ParsedInvoiceResponse(BaseModel):
+    document_type: str = "Factura"
+    suggested_purchase_type: str = "Inventario" # Inventario | Gasto / Servicio
+    suggested_expense_category: Optional[str] = None
+    invoice_date: Optional[str] = None # YYYY-MM-DD
+    invoice_number: Optional[str] = None
+    control_number: Optional[str] = None
+    currency: str = "USD" # USD | VES
+    detected_exchange_rate: Optional[float] = None
+    bcv_exchange_rate: Optional[float] = None
+    extracted_usd_equivalent: Optional[float] = None
+    provider_name: Optional[str] = None
+    provider_ruc: Optional[str] = None
+    provider_address: Optional[str] = None
+    matched_provider_id: Optional[int] = None
+    matched_provider_name: Optional[str] = None
+    provider_match_confidence: str = "unmatched" # exact | high | medium | unmatched
+    extracted_subtotal: Optional[float] = None
+    extracted_exempt: Optional[float] = None
+    extracted_taxable: Optional[float] = None
+    extracted_discount: Optional[float] = None
+    extracted_tax: Optional[float] = None
+    extracted_islr_retention: Optional[float] = None
+    extracted_iva_retention: Optional[float] = None
+    extracted_total: Optional[float] = None
+    extracted_net_to_pay: Optional[float] = None
+    is_cash_payment: bool = False
+    suggested_payment_method: Optional[str] = None
+    invoice_image_url: Optional[str] = None
+    total_pdf_pages: Optional[int] = None
+    parsed_page_range: Optional[str] = None
+    items: List[ParsedInvoiceItem] = []
+    warnings: List[str] = []
 
 class PurchaseUpdate(BaseModel):
     invoice_number: Optional[str] = None
     control_number: Optional[str] = None
     document_type: Optional[str] = "Factura"
     invoice_date: Optional[datetime] = None
+
+class PurchaseFullUpdate(BaseModel):
+    invoice_date: datetime
+    invoice_number: str
+    control_number: Optional[str] = None
+    document_type: str = "Factura"
+    provider_id: int
+    currency: str = "USD"
+    exchange_rate: Optional[float] = None
+    invoice_image_url: Optional[str] = None
+    retention_proof_url: Optional[str] = None
+    notes: Optional[str] = None
+    # Inventory items (when purchase_type == 'Inventario')
+    items: Optional[List[PurchaseItemCreate]] = None
+    # Expense fields (when purchase_type == 'Gasto / Servicio')
+    expense_category: Optional[str] = None
+    subtotal_exempt: Optional[float] = None
+    subtotal_taxable: Optional[float] = None
+    tax_amount: Optional[float] = None
+    islr_retention: Optional[float] = None
+    iva_retention: Optional[float] = None
+    iva_retention_percentage: Optional[float] = None
+    total_amount: Optional[float] = None
+    expense_items: Optional[List[ExpenseItemSchema]] = None
+
+class PurchaseDeletePreview(BaseModel):
+    can_delete: bool = True
+    block_reason: Optional[str] = None
+    document_type: str = "Factura"
+    purchase_type: str = "Inventario"
+    invoice_number: str = ""
+    movements_count: int = 0
+    payments_count: int = 0
+    linked_notes_count: int = 0
+    negative_stock_warnings: List[str] = []
+
+class ParsedPaymentResponse(BaseModel):
+    amount: Optional[float] = None
+    currency: str = "VES"
+    payment_date: Optional[str] = None # YYYY-MM-DD
+    payment_method: Optional[str] = None
+    bank_name: Optional[str] = None
+    matched_bank_name: Optional[str] = None
+    reference_number: Optional[str] = None
+    observations: Optional[str] = None
+    proof_image_url: Optional[str] = None
+    warnings: List[str] = []
 
 class PaymentBase(BaseModel):
     amount: float
@@ -224,6 +432,17 @@ class PaymentRead(PaymentBase):
     class Config:
         from_attributes = True
 
+class LinkedDeliveryNoteRead(BaseModel):
+    id: int
+    invoice_number: str
+    invoice_date: datetime
+    total_amount: float
+    status: str
+    invoice_image_url: Optional[str] = None
+    items_count: int = 0
+    class Config:
+        from_attributes = True
+
 class PurchaseRead(BaseModel):
     id: int
     invoice_date: datetime
@@ -235,7 +454,26 @@ class PurchaseRead(BaseModel):
     amount_paid: float
     status: str
     document_type: str
+    purchase_type: str = "Inventario"
+    expense_category: Optional[str] = None
+    subtotal_exempt: float = 0.0
+    subtotal_taxable: float = 0.0
+    tax_amount: float = 0.0
+    islr_retention: float = 0.0
+    iva_retention: float = 0.0
+    iva_retention_percentage: float = 0.0
+    iva_retention_number: Optional[str] = None
+    iva_retention_date: Optional[datetime] = None
+    original_amount: Optional[float] = None
+    expense_items: Optional[List[dict]] = None
+    notes: Optional[str] = None
     payment_status: str
+    currency: Optional[str] = "USD"
+    exchange_rate: Optional[float] = None
+    invoice_image_url: Optional[str] = None
+    retention_proof_url: Optional[str] = None
+    parent_invoice_id: Optional[int] = None
+    linked_delivery_notes: List[LinkedDeliveryNoteRead] = []
     items: List[MovementRead] = []
     payments: List[PaymentRead] = []
     timestamp: datetime

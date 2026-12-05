@@ -53,23 +53,30 @@ class BCVScraper:
 
 def sync_bcv_rate(session: Session):
     """
-    Syncs the current BCV rate to the database for today.
-    If a rate already exists for today, we still fetch the latest rate and update
-    the existing record if the value has changed.
+    Syncs the current BCV rate to the database.
+    Fetches the absolutely latest record. If it exists, updates it. 
+    If not, or if it's from yesterday (and no future record exists), creates a new one for today.
     """
+    from sqlmodel import desc
     today = date.today()
-    existing = session.exec(select(ExchangeRate).where(ExchangeRate.rate_date == today)).first()
+    existing = session.exec(select(ExchangeRate).order_by(desc(ExchangeRate.rate_date))).first()
     
     rate = BCVScraper.fetch_rate()
     if rate:
-        if existing:
+        # If there's a record and its date is today or in the future (due to UTC differences), update it
+        if existing and existing.rate_date >= today:
             if existing.rate_value != rate:
                 existing.rate_value = rate
                 existing.source = "BCV"
+                from datetime import datetime
+                existing.updated_at = datetime.now()
                 session.add(existing)
                 session.commit()
                 session.refresh(existing)
             return existing
+        elif existing and existing.rate_date == today:
+             # Just in case
+             pass
         else:
             new_rate = ExchangeRate(
                 rate_date=today,

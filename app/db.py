@@ -1,5 +1,5 @@
 from sqlmodel import create_engine, Session, SQLModel, select
-from sqlalchemy import event, inspect
+from sqlalchemy import event, inspect, text
 from .core.config import settings
 from .models.base_models import AuditLog, ActionType
 from datetime import datetime, date
@@ -23,7 +23,82 @@ engine = create_engine(
 print(f"--- DB ENGINE INITIALIZED: pool_size={engine.pool.size()} ---")
 
 def init_db():
-    SQLModel.metadata.create_all(engine)
+    # Idempotent table creation, column migrations, and default fiscal seeds
+    # Serialized with a PostgreSQL advisory transaction lock for multi-worker App Runner startups
+    with engine.begin() as conn:
+        if conn.dialect.name == "postgresql":
+            conn.execute(text("SELECT pg_advisory_xact_lock(77202612)"))
+        SQLModel.metadata.create_all(bind=conn)
+
+        # Product migrations
+        conn.execute(text("ALTER TABLE product ADD COLUMN IF NOT EXISTS is_tax_exempt BOOLEAN DEFAULT FALSE"))
+
+        # Provider migrations
+        conn.execute(text("ALTER TABLE provider ADD COLUMN IF NOT EXISTS islr_concept_id INTEGER REFERENCES islr_retention_concept(id)"))
+        conn.execute(text("ALTER TABLE provider ADD COLUMN IF NOT EXISTS iva_retention_percentage DOUBLE PRECISION DEFAULT 0.0"))
+
+        # InventoryPurchase migrations
+        conn.execute(text("ALTER TABLE inventory_purchase ADD COLUMN IF NOT EXISTS purchase_type VARCHAR(50) DEFAULT 'Inventario'"))
+        conn.execute(text("ALTER TABLE inventory_purchase ADD COLUMN IF NOT EXISTS expense_category VARCHAR(100)"))
+        conn.execute(text("ALTER TABLE inventory_purchase ADD COLUMN IF NOT EXISTS subtotal_exempt DOUBLE PRECISION DEFAULT 0.0"))
+        conn.execute(text("ALTER TABLE inventory_purchase ADD COLUMN IF NOT EXISTS subtotal_taxable DOUBLE PRECISION DEFAULT 0.0"))
+        conn.execute(text("ALTER TABLE inventory_purchase ADD COLUMN IF NOT EXISTS tax_amount DOUBLE PRECISION DEFAULT 0.0"))
+        conn.execute(text("ALTER TABLE inventory_purchase ADD COLUMN IF NOT EXISTS islr_retention DOUBLE PRECISION DEFAULT 0.0"))
+        conn.execute(text("ALTER TABLE inventory_purchase ADD COLUMN IF NOT EXISTS iva_retention DOUBLE PRECISION DEFAULT 0.0"))
+        conn.execute(text("ALTER TABLE inventory_purchase ADD COLUMN IF NOT EXISTS iva_retention_percentage DOUBLE PRECISION DEFAULT 0.0"))
+        conn.execute(text("ALTER TABLE inventory_purchase ADD COLUMN IF NOT EXISTS iva_retention_number VARCHAR(30)"))
+        conn.execute(text("ALTER TABLE inventory_purchase ADD COLUMN IF NOT EXISTS iva_retention_date TIMESTAMPTZ"))
+        conn.execute(text("ALTER TABLE inventory_purchase ADD COLUMN IF NOT EXISTS original_amount DOUBLE PRECISION"))
+        conn.execute(text("ALTER TABLE inventory_purchase ADD COLUMN IF NOT EXISTS expense_items JSON"))
+        conn.execute(text("ALTER TABLE inventory_purchase ADD COLUMN IF NOT EXISTS notes TEXT"))
+        conn.execute(text("ALTER TABLE inventory_purchase ADD COLUMN IF NOT EXISTS invoice_image_url VARCHAR"))
+        conn.execute(text("ALTER TABLE inventory_purchase ADD COLUMN IF NOT EXISTS retention_proof_url VARCHAR"))
+        conn.execute(text("ALTER TABLE inventory_purchase ADD COLUMN IF NOT EXISTS parent_invoice_id INTEGER REFERENCES inventory_purchase(id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inventory_purchase_iva_retention_number ON inventory_purchase (iva_retention_number)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inventory_purchase_parent_invoice_id ON inventory_purchase (parent_invoice_id)"))
+
+        # Seed default company fiscal data (Agente de Retención) if not present yet
+        company_defaults = [
+            (
+                "COMPANY_LEGAL_NAME",
+                "INVERSIONES ARREGUI, C.A.",
+                "Razón Social del Agente de Retención",
+                "company",
+            ),
+            (
+                "COMPANY_RIF",
+                "J-00206701-2",
+                "RIF del Agente de Retención",
+                "company",
+            ),
+            (
+                "COMPANY_FISCAL_ADDRESS",
+                "Avenida Los Palos Grandes 3ra, entre tercera y cuarta transversal, quinta Naranjal N° 27, Sector Los Palos Grandes, Municipio Chacao, Estado Miranda, Caracas, Venezuela.",
+                "Dirección Fiscal completa del Agente de Retención",
+                "company",
+            ),
+            (
+                "COMPANY_FISCAL_PHONE",
+                "(0212) 202.37.60",
+                "Teléfono Fiscal del Agente de Retención",
+                "company",
+            ),
+            (
+                "COMPANY_SIGNATURE_STAMP_URL",
+                "",
+                "URL de imagen PNG de Firma y Sello Digital",
+                "company",
+            ),
+        ]
+        for key, value, description, category in company_defaults:
+            conn.execute(
+                text(
+                    "INSERT INTO system_setting (key, value, description, category) "
+                    "VALUES (:key, :value, :description, :category) "
+                    "ON CONFLICT (key) DO NOTHING"
+                ),
+                {"key": key, "value": value, "description": description, "category": category},
+            )
 
 def get_session():
     with Session(engine) as session:

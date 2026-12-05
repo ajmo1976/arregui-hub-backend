@@ -27,6 +27,31 @@ class EmailConfigUpdate(BaseModel):
     smtp_from_email: str
     admin_emails: Optional[str] = None
 
+class RetentionConfigRead(BaseModel):
+    is_special_taxpayer: bool = True
+    iva_last_correlative: int = 0
+    tax_unit_value: float = 43.0
+    next_preview: str = ""
+
+class RetentionConfigUpdate(BaseModel):
+    is_special_taxpayer: Optional[bool] = None
+    iva_last_correlative: Optional[int] = None
+    tax_unit_value: Optional[float] = None
+
+class CompanyFiscalConfigRead(BaseModel):
+    legal_name: str
+    rif: str
+    fiscal_address: str
+    fiscal_phone: str
+    signature_stamp_url: Optional[str] = None
+
+class CompanyFiscalConfigUpdate(BaseModel):
+    legal_name: Optional[str] = None
+    rif: Optional[str] = None
+    fiscal_address: Optional[str] = None
+    fiscal_phone: Optional[str] = None
+    signature_stamp_url: Optional[str] = None
+
 # --- Audit Logs Schemas ---
 class AuditLogBase(BaseModel):
     action: ActionType

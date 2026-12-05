@@ -9,5 +9,6 @@ venv/
 .git
 .gitignore
 *.db
+*.sqlite
 static/*
 !static/.gitkeep

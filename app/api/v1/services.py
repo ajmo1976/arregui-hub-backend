@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
 from sqlmodel import Session, select
 from typing import Any, List
 from datetime import datetime
@@ -255,6 +255,7 @@ def create_service_event(
     *,
     session: Session = Depends(get_session),
     current_user: User = Depends(get_current_user),
+    background_tasks: BackgroundTasks,
     event_in: ServiceEventCreate
 ) -> Any:
     """
@@ -319,7 +320,10 @@ def create_service_event(
         current_user_email = current_user.email
         
         # Consolidar lista única de correos
-        recipients_set = {current_user_email}
+        recipients_set = set()
+        if current_user.receive_service_emails:
+            recipients_set.add(current_user_email)
+            
         for a_email in admins:
             if a_email: recipients_set.add(a_email)
             
@@ -339,15 +343,15 @@ def create_service_event(
                 
                 if admin_recipients:
                     body_admin = get_service_notification_body("CREACION", event_dict, sender_name_display, show_prices=True, detail_index=idx)
-                    send_service_notification_email(subject, body_admin, admin_recipients, sender_name=sender_name_display)
+                    background_tasks.add_task(send_service_notification_email, subject, body_admin, admin_recipients, sender_name_display)
                 
                 # 2. Enviar al Iniciador (SIN costos si no es admin)
                 if current_user_email in recipients and not current_user.is_superuser:
                     body_user = get_service_notification_body("CREACION", event_dict, sender_name_display, show_prices=False, detail_index=idx)
-                    send_service_notification_email(subject, body_user, [current_user_email], sender_name=sender_name_display)
+                    background_tasks.add_task(send_service_notification_email, subject, body_user, [current_user_email], sender_name_display)
                 elif current_user_email in recipients and current_user.is_superuser and current_user_email not in admin_recipients:
                     body_admin = get_service_notification_body("CREACION", event_dict, sender_name_display, show_prices=True, detail_index=idx)
-                    send_service_notification_email(subject, body_admin, [current_user_email], sender_name=sender_name_display)
+                    background_tasks.add_task(send_service_notification_email, subject, body_admin, [current_user_email], sender_name_display)
     except Exception as e:
         logger.error(f"Error triggering creation email: {e}")
         import traceback
@@ -388,13 +392,20 @@ def update_service_event(
     *,
     session: Session = Depends(get_session),
     current_user: User = Depends(get_current_user),
+    background_tasks: BackgroundTasks,
     event_id: int,
     event_in: ServiceEventUpdate
 ) -> Any:
     """
     Update a service event.
     """
-    db_event = session.get(ServiceEvent, event_id)
+    # Bloqueo Pesimista (FOR UPDATE) para evitar Lost Updates concurrentes
+    db_event = session.exec(
+        select(ServiceEvent)
+        .where(ServiceEvent.id == event_id)
+        .with_for_update()
+    ).first()
+    
     if not db_event:
         raise HTTPException(status_code=404, detail="Service event not found")
     
@@ -505,12 +516,14 @@ def update_service_event(
         admin_query = select(User.email).where(User.is_superuser == True, User.receive_service_emails == True)
         admins = session.exec(admin_query).all()
         
-        recipients_set = {current_user.email}
+        recipients_set = set()
+        if current_user.receive_service_emails:
+            recipients_set.add(current_user.email)
         
         # Buscar el email del creador original si no es el usuario actual
         if db_event.created_by and db_event.created_by != current_user.id:
             creator = session.get(User, db_event.created_by)
-            if creator and creator.email:
+            if creator and creator.email and getattr(creator, "receive_service_emails", True):
                 recipients_set.add(creator.email)
         
         for a_email in admins:
@@ -532,18 +545,18 @@ def update_service_event(
                 
                 if admin_recipients:
                     body_admin = get_service_notification_body(action, event_dict, sender_name_display, changes=changes, show_prices=True, detail_index=idx)
-                    send_service_notification_email(subject, body_admin, admin_recipients, sender_name=sender_name_display)
+                    background_tasks.add_task(send_service_notification_email, subject, body_admin, admin_recipients, sender_name_display)
                 
                 # 2. Enviar a Otros (SIN costos si no son admin)
                 other_recipients = [r for r in recipients if r not in admin_emails]
                 if other_recipients:
                     body_other = get_service_notification_body(action, event_dict, sender_name_display, changes=changes, show_prices=False, detail_index=idx)
-                    send_service_notification_email(subject, body_other, other_recipients, sender_name=sender_name_display)
+                    background_tasks.add_task(send_service_notification_email, subject, body_other, other_recipients, sender_name_display)
                 
                 # Caso especial: El propio usuario que hace el update es Admin pero no estaba en la lista de admin_emails
-                if current_user.email not in admin_recipients and current_user.is_superuser:
+                if current_user.email not in admin_recipients and current_user.is_superuser and current_user.receive_service_emails:
                     body_admin = get_service_notification_body(action, event_dict, sender_name_display, changes=changes, show_prices=True, detail_index=idx)
-                    send_service_notification_email(subject, body_admin, [current_user.email], sender_name=sender_name_display)
+                    background_tasks.add_task(send_service_notification_email, subject, body_admin, [current_user.email], sender_name_display)
     except Exception as e:
         logger.error(f"Error triggering update email: {e}")
 
