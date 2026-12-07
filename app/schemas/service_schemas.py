@@ -27,6 +27,7 @@ class CateringMenuItemBase(BaseModel):
     is_active: bool = True
     is_sold_by_case: bool = False
     units_per_case: int = 1
+    product_id: Optional[int] = None
 
 class CateringMenuItemCreate(CateringMenuItemBase):
     pass
@@ -41,6 +42,7 @@ class CateringMenuItemUpdate(BaseModel):
     is_active: Optional[bool] = None
     is_sold_by_case: Optional[bool] = None
     units_per_case: Optional[int] = None
+    product_id: Optional[int] = None
 
 class CateringMenuItemRead(CateringMenuItemBase):
     id: int
@@ -67,19 +69,30 @@ class ServiceDetailCreate(ServiceDetailBase):
 class ServiceDetailRead(ServiceDetailBase):
     id: int
     event_id: int
+    sales_invoice_id: Optional[int] = None
+    invoice_number: Optional[str] = None
 
     class Config:
         from_attributes = True
+
+class LinkedInvoiceSummary(BaseModel):
+    id: int
+    invoice_number: str
+    status: str
+    total_amount: float
+    currency: str = "USD"
 
 class ServiceEventBase(BaseModel):
     title: str
     responsible: str
     cost_center: Optional[str] = None
     company: Optional[str] = None
+    customer_id: Optional[int] = None
     category_id: Optional[int] = None
     status: str = "Abierto"
     status_date: Optional[datetime] = None
     invoice_number: Optional[str] = None
+    sales_invoice_id: Optional[int] = None
     request_date: Optional[datetime] = None
     iva_percentage: float = 0.0
     total_amount: float = 0.0
@@ -92,6 +105,7 @@ class ServiceEventUpdate(BaseModel):
     responsible: Optional[str] = None
     cost_center: Optional[str] = None
     company: Optional[str] = None
+    customer_id: Optional[int] = None
     category_id: Optional[int] = None
     status: Optional[str] = None
     status_date: Optional[datetime] = None
@@ -99,11 +113,19 @@ class ServiceEventUpdate(BaseModel):
     request_date: Optional[datetime] = None
     details: Optional[List[ServiceDetailBase]] = None
 
+class ServiceStatusUpdate(BaseModel):
+    status: str  # Abierto | Ejecutado | Cancelado
+
 class ServiceEventRead(ServiceEventBase):
     id: int
     request_date: datetime
     created_at: datetime
     gestor: Optional[str] = None
+    customer_rif: Optional[str] = None
+    customer_legal_name: Optional[str] = None
+    customer_credit_days: Optional[int] = None
+    customer_iva_condition: Optional[str] = None
+    linked_invoices: List[LinkedInvoiceSummary] = []
     details: List[ServiceDetailRead]
 
     class Config:

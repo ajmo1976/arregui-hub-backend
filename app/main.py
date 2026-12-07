@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from sqlmodel import Session
 from .core.config import settings
 from .db import init_db
-from .models import user_models, inventory_models, restaurante_models, service_models, system_models, currency_models # Import all models to register with metadata
+from .models import user_models, inventory_models, restaurante_models, service_models, system_models, currency_models, receivables_models # Import all models to register with metadata
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -93,7 +93,7 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 from .api.v1 import (
     inventory, auth, users, services, 
     system, operational, dashboard, 
-    economy, whatsapp # New router
+    economy, whatsapp, receivables
 )
 from .scheduler import setup_scheduler
 
@@ -116,3 +116,4 @@ app.include_router(operational.router, prefix=f"{settings.API_V1_STR}/operationa
 app.include_router(dashboard.router, prefix=f"{settings.API_V1_STR}/dashboard", tags=["dashboard"])
 app.include_router(economy.router, prefix=f"{settings.API_V1_STR}/economy", tags=["economy"])
 app.include_router(whatsapp.router, prefix=f"{settings.API_V1_STR}/whatsapp", tags=["whatsapp"])
+app.include_router(receivables.router, prefix=f"{settings.API_V1_STR}/receivables", tags=["receivables"])

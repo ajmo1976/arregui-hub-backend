@@ -4,11 +4,14 @@ from typing import Any, List
 from datetime import datetime
 from ...db import get_session
 from ...models.service_models import ServiceEvent, ServiceDetail, CateringCategory, CateringMenuItem
+from ...models.receivables_models import Customer, SalesInvoice
 from ...models.system_models import SystemParameter
 from ...schemas.service_schemas import (
     ServiceEventCreate, 
     ServiceEventRead, 
     ServiceEventUpdate,
+    ServiceStatusUpdate,
+    LinkedInvoiceSummary,
     ServiceDetailRead,
     CateringCategoryCreate,
     CateringCategoryRead,
@@ -206,6 +209,48 @@ def delete_catering_menu_item(
 
 # Service Events Endpoints
 
+def _enrich_service_event(
+    event: ServiceEvent,
+    session: Session,
+    gestor_name: str = None,
+    customers_map: dict = None,
+    invoices_map: dict = None,
+) -> ServiceEventRead:
+    event_read = ServiceEventRead.model_validate(event)
+    event_read.gestor = gestor_name or "Sistema/WhatsApp"
+
+    if event.customer_id:
+        cust = (customers_map.get(event.customer_id) if customers_map is not None else None) or session.get(Customer, event.customer_id)
+        if cust:
+            event_read.customer_rif = cust.rif
+            event_read.customer_legal_name = cust.legal_name
+            event_read.customer_credit_days = cust.credit_days
+            event_read.customer_iva_condition = cust.iva_condition
+
+    inv_ids = set()
+    if event.sales_invoice_id:
+        inv_ids.add(event.sales_invoice_id)
+    for d in (event.details or []):
+        if d.sales_invoice_id:
+            inv_ids.add(d.sales_invoice_id)
+
+    linked = []
+    for iid in sorted(inv_ids):
+        inv = (invoices_map.get(iid) if invoices_map is not None else None) or session.get(SalesInvoice, iid)
+        if inv and inv.status != "Anulada":
+            linked.append(
+                LinkedInvoiceSummary(
+                    id=inv.id,
+                    invoice_number=inv.invoice_number,
+                    status=inv.status,
+                    total_amount=float(inv.total_amount or 0.0),
+                    currency=inv.currency or "USD",
+                )
+            )
+    event_read.linked_invoices = linked
+    return event_read
+
+
 @router.get("/events", response_model=List[ServiceEventRead])
 def get_service_events(
     *,
@@ -226,12 +271,6 @@ def get_service_events(
         statement = statement.order_by(ServiceEvent.created_at.desc())\
             .offset(skip).limit(limit)
         results = session.exec(statement).all()
-        
-        events = []
-        for event, gestor_name in results:
-            event_read = ServiceEventRead.model_validate(event)
-            event_read.gestor = gestor_name or "Sistema/WhatsApp"
-            events.append(event_read)
     else:
         statement = select(ServiceEvent, User.full_name.label("gestor_name"))\
             .join(User, ServiceEvent.created_by == User.id, isouter=True)\
@@ -241,14 +280,30 @@ def get_service_events(
         statement = statement.order_by(ServiceEvent.created_at.desc())\
             .offset(skip).limit(limit)
         results = session.exec(statement).all()
-        
-        events = []
-        for event, gestor_name in results:
-            event_read = ServiceEventRead.model_validate(event)
-            event_read.gestor = gestor_name or "Sistema/WhatsApp"
-            events.append(event_read)
-            
-    return events
+
+    # Batch preload referenced customers and invoices for fast serialization
+    cust_ids = {ev.customer_id for ev, _ in results if ev.customer_id}
+    inv_ids = set()
+    for ev, _ in results:
+        if ev.sales_invoice_id:
+            inv_ids.add(ev.sales_invoice_id)
+        for d in (ev.details or []):
+            if d.sales_invoice_id:
+                inv_ids.add(d.sales_invoice_id)
+
+    customers_map = (
+        {c.id: c for c in session.exec(select(Customer).where(Customer.id.in_(cust_ids))).all()}
+        if cust_ids else {}
+    )
+    invoices_map = (
+        {i.id: i for i in session.exec(select(SalesInvoice).where(SalesInvoice.id.in_(inv_ids))).all()}
+        if inv_ids else {}
+    )
+
+    return [
+        _enrich_service_event(event, session, gestor_name, customers_map, invoices_map)
+        for event, gestor_name in results
+    ]
 
 @router.post("/events", response_model=ServiceEventRead)
 def create_service_event(
@@ -263,15 +318,24 @@ def create_service_event(
     """
     # Fetch current IVA
     iva_param = session.exec(select(SystemParameter).where(SystemParameter.name.ilike('%IVA%'), SystemParameter.category == 'tax_rate', SystemParameter.is_active == True)).first()
-    iva_percentage = float(iva_param.value) if iva_param and iva_param.value else 0.0
+    iva_percentage = float(iva_param.value) if iva_param and iva_param.value else 16.0
+
+    # Resolve linked Customer (if selected)
+    resolved_company = event_in.company
+    if event_in.customer_id:
+        linked_cust = session.get(Customer, event_in.customer_id)
+        if not linked_cust:
+            raise HTTPException(status_code=404, detail="Cliente seleccionado no encontrado.")
+        resolved_company = linked_cust.legal_name
 
     # Create the main event
     db_event = ServiceEvent(
         title=event_in.title,
         responsible=event_in.responsible,
         cost_center=event_in.cost_center,
-        company=event_in.company,
-        status=event_in.status,
+        company=resolved_company,
+        customer_id=event_in.customer_id,
+        status=event_in.status or "Abierto",
         status_date=event_in.status_date or datetime.utcnow(),
         request_date=event_in.request_date or datetime.utcnow(),
         created_by=current_user.id,
@@ -357,7 +421,7 @@ def create_service_event(
         import traceback
         logger.error(traceback.format_exc())
 
-    return db_event
+    return _enrich_service_event(db_event, session, current_user.full_name)
 
 @router.get("/events/{event_id}", response_model=ServiceEventRead)
 def get_service_event(
@@ -383,9 +447,62 @@ def get_service_event(
         if creator_user:
             gestor_name = creator_user.full_name
             
-    event_read = ServiceEventRead.model_validate(event)
-    event_read.gestor = gestor_name
-    return event_read
+    return _enrich_service_event(event, session, gestor_name)
+
+@router.patch("/events/{event_id}/status", response_model=ServiceEventRead)
+def update_service_event_status(
+    *,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+    event_id: int,
+    payload: ServiceStatusUpdate,
+) -> Any:
+    """
+    Transición rápida de estado operativo del Servicio:
+    Abierto -> Ejecutado / Cancelado, Ejecutado -> Cancelado / Abierto (si no tiene sub-servicios facturados).
+    El estado 'Facturado' solo se asigna al emitir la factura desde Cuentas por Cobrar.
+    """
+    db_event = session.exec(
+        select(ServiceEvent).where(ServiceEvent.id == event_id).with_for_update()
+    ).first()
+    if not db_event:
+        raise HTTPException(status_code=404, detail="Servicio no encontrado.")
+    if not current_user.is_superuser and db_event.created_by != current_user.id:
+        raise HTTPException(status_code=403, detail="No tiene permisos para modificar este servicio.")
+
+    target = (payload.status or "").strip()
+    if target not in ("Abierto", "Ejecutado", "Cancelado"):
+        raise HTTPException(
+            status_code=400,
+            detail="Estado inválido. Los cambios manuales permitidos son: Abierto, Ejecutado o Cancelado.",
+        )
+
+    if db_event.status == "Facturado":
+        raise HTTPException(
+            status_code=400,
+            detail="Este servicio ya está Facturado y bloqueado. Anula la factura asociada en Cuentas por Cobrar para modificarlo.",
+        )
+
+    has_billed_details = any(d.sales_invoice_id is not None for d in (db_event.details or []))
+    if has_billed_details and target in ("Abierto", "Cancelado"):
+        raise HTTPException(
+            status_code=400,
+            detail="Este multiservicio ya tiene jornadas facturadas parcialmente y no puede volver a Abierto ni Cancelarse.",
+        )
+
+    db_event.status = target
+    db_event.status_date = datetime.utcnow()
+    db_event.updated_by = current_user.id
+    session.add(db_event)
+    session.commit()
+    session.refresh(db_event)
+
+    gestor_name = "Sistema/WhatsApp"
+    if db_event.created_by:
+        u = session.get(User, db_event.created_by)
+        if u:
+            gestor_name = u.full_name
+    return _enrich_service_event(db_event, session, gestor_name)
 
 @router.patch("/events/{event_id}", response_model=ServiceEventRead)
 def update_service_event(
@@ -411,7 +528,23 @@ def update_service_event(
     
     if not current_user.is_superuser and db_event.created_by != current_user.id:
         raise HTTPException(status_code=403, detail="No tiene permisos para modificar este servicio")
-    
+
+    if db_event.status == "Facturado":
+        raise HTTPException(
+            status_code=400,
+            detail="Este servicio ya está Facturado y su edición está bloqueada. Anula la factura en Cuentas por Cobrar si necesitas corregir montos o ítems.",
+        )
+    if db_event.status == "Cancelado":
+        raise HTTPException(
+            status_code=400,
+            detail="Este servicio está Cancelado (solo lectura) y no puede ser editado.",
+        )
+    if any(d.sales_invoice_id is not None for d in (db_event.details or [])):
+        raise HTTPException(
+            status_code=400,
+            detail="Este multiservicio posee jornadas ya facturadas y no permite editar los ítems.",
+        )
+
     # --- Detección de Cambios ---
     changes = []
     old_title = db_event.title
@@ -421,7 +554,13 @@ def update_service_event(
     old_detail = db_event.details[0] if db_event.details else None
     
     event_data = event_in.model_dump(exclude_unset=True)
-    print("DEBUG - UPDATE EVENT PAYLOAD:", event_data)
+    if event_data.get("customer_id"):
+        linked_cust = session.get(Customer, event_data["customer_id"])
+        if not linked_cust:
+            raise HTTPException(status_code=404, detail="Cliente seleccionado no encontrado.")
+        event_data["company"] = linked_cust.legal_name
+    if event_data.get("status") == "Facturado":
+        raise HTTPException(status_code=400, detail="Usa la acción 'Convertir a Factura' para pasar el servicio a Facturado.")
     details_data = event_data.pop("details", None)
     
     # Básicos
@@ -560,7 +699,7 @@ def update_service_event(
     except Exception as e:
         logger.error(f"Error triggering update email: {e}")
 
-    return db_event
+    return _enrich_service_event(db_event, session, current_user.full_name)
 
 @router.delete("/events/{event_id}")
 def delete_service_event(
@@ -578,6 +717,12 @@ def delete_service_event(
     
     if not current_user.is_superuser and event.created_by != current_user.id:
         raise HTTPException(status_code=403, detail="No tiene permisos para eliminar este servicio")
+
+    if event.status == "Facturado" or event.sales_invoice_id or any(d.sales_invoice_id for d in (event.details or [])):
+        raise HTTPException(
+            status_code=400,
+            detail="No puedes eliminar un servicio que ya tiene una factura de venta vinculada.",
+        )
     
     # Store data for email before deleting (including details for final report)
     event_title = event.title

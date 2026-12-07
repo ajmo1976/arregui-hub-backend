@@ -26,6 +26,8 @@ class CateringMenuItem(BaseAuditModel, table=True):
     # New fields for box/case management
     is_sold_by_case: bool = Field(default=False)
     units_per_case: int = Field(default=1)
+    # Optional inventory link for automatic Kardex deduction on service billing
+    product_id: Optional[int] = Field(default=None, foreign_key="product.id")
 
 class ServiceEvent(BaseAuditModel, table=True):
     __tablename__: str = "service_event"
@@ -34,12 +36,14 @@ class ServiceEvent(BaseAuditModel, table=True):
     responsible: str = Field(index=True)
     cost_center: Optional[str] = Field(default=None, index=True)
     company: Optional[str] = Field(default=None, index=True)
+    customer_id: Optional[int] = Field(default=None, foreign_key="customer.id", index=True)
     category_id: Optional[int] = Field(default=None, foreign_key="catering_category.id", index=True)
     request_date: datetime = Field(default_factory=datetime.utcnow)
     status: str = Field(default="Abierto", index=True)
     status_date: Optional[datetime] = Field(default_factory=datetime.utcnow)
     whatsapp_message_id: Optional[str] = Field(default=None, index=True, unique=True)
     invoice_number: Optional[str] = Field(default=None, nullable=True)
+    sales_invoice_id: Optional[int] = Field(default=None, foreign_key="sales_invoice.id", index=True)
     iva_percentage: float = Field(default=0.0)
     total_amount: float = Field(default=0.0)
     
@@ -69,3 +73,5 @@ class ServiceDetail(BaseAuditModel, table=True):
     
     selected_items: Optional[List[dict]] = Field(default=None, sa_column=Column(JSON))
     structured_data: Optional[dict] = Field(default=None, sa_column=Column(JSON))
+    sales_invoice_id: Optional[int] = Field(default=None, foreign_key="sales_invoice.id", index=True)
+    invoice_number: Optional[str] = Field(default=None, nullable=True)

@@ -57,6 +57,25 @@ def init_db():
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inventory_purchase_iva_retention_number ON inventory_purchase (iva_retention_number)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inventory_purchase_parent_invoice_id ON inventory_purchase (parent_invoice_id)"))
 
+        # Services <-> Receivables bidirectional integration migrations
+        conn.execute(text("ALTER TABLE catering_menu_item ADD COLUMN IF NOT EXISTS product_id INTEGER REFERENCES product(id)"))
+        conn.execute(text("ALTER TABLE service_event ADD COLUMN IF NOT EXISTS customer_id INTEGER REFERENCES customer(id)"))
+        conn.execute(text("ALTER TABLE service_event ADD COLUMN IF NOT EXISTS sales_invoice_id INTEGER REFERENCES sales_invoice(id)"))
+        conn.execute(text("ALTER TABLE service_detail ADD COLUMN IF NOT EXISTS sales_invoice_id INTEGER REFERENCES sales_invoice(id)"))
+        conn.execute(text("ALTER TABLE service_detail ADD COLUMN IF NOT EXISTS invoice_number VARCHAR(60)"))
+        conn.execute(text("ALTER TABLE sales_invoice ADD COLUMN IF NOT EXISTS source_type VARCHAR(30) DEFAULT 'manual'"))
+        conn.execute(text("ALTER TABLE sales_invoice ADD COLUMN IF NOT EXISTS service_event_ids JSON"))
+        conn.execute(text("ALTER TABLE sales_invoice ADD COLUMN IF NOT EXISTS service_reference_data JSON"))
+        conn.execute(text("ALTER TABLE sales_invoice ADD COLUMN IF NOT EXISTS concept VARCHAR(250)"))
+        conn.execute(text("ALTER TABLE sales_receipt ADD COLUMN IF NOT EXISTS batch_id INTEGER REFERENCES sales_receipt_batch(id)"))
+        conn.execute(text("ALTER TABLE customer_credit_ledger ADD COLUMN IF NOT EXISTS batch_id INTEGER REFERENCES sales_receipt_batch(id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_sales_receipt_batch_id ON sales_receipt (batch_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_customer_credit_ledger_batch_id ON customer_credit_ledger (batch_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_service_event_customer_id ON service_event (customer_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_service_event_sales_invoice_id ON service_event (sales_invoice_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_service_detail_sales_invoice_id ON service_detail (sales_invoice_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_sales_invoice_source_type ON sales_invoice (source_type)"))
+
         # Seed default company fiscal data (Agente de Retención) if not present yet
         company_defaults = [
             (
@@ -88,6 +107,48 @@ def init_db():
                 "",
                 "URL de imagen PNG de Firma y Sello Digital",
                 "company",
+            ),
+            (
+                "SALES_INVOICE_PREFIX",
+                "FAC-",
+                "Prefijo correlativo de Facturas de Venta",
+                "receivables",
+            ),
+            (
+                "SALES_INVOICE_LAST_CORRELATIVE",
+                "0",
+                "Último correlativo de Facturas de Venta",
+                "receivables",
+            ),
+            (
+                "SALES_INVOICE_PADDING",
+                "6",
+                "Cantidad de dígitos para correlativo de Factura de Venta",
+                "receivables",
+            ),
+            (
+                "SALES_CONTROL_PREFIX",
+                "00-",
+                "Prefijo correlativo de N° de Control de Ventas",
+                "receivables",
+            ),
+            (
+                "SALES_CONTROL_LAST_CORRELATIVE",
+                "0",
+                "Último correlativo de N° de Control de Ventas",
+                "receivables",
+            ),
+            (
+                "SALES_CONTROL_PADDING",
+                "6",
+                "Cantidad de dígitos para correlativo de N° de Control de Ventas",
+                "receivables",
+            ),
+            (
+                "SALES_RECEIPT_LAST_CORRELATIVE",
+                "0",
+                "Último correlativo de Recibos de Cobro (RC-AAAAMM-XXXXX)",
+                "receivables",
             ),
         ]
         for key, value, description, category in company_defaults:
