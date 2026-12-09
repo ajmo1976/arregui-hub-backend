@@ -30,6 +30,7 @@ from .accounting_pdf_service import (
     _fmt_bs,
     _fmt_date,
     _fmt_money,
+    _now_vet,
     _resolve_company_fiscal,
     _safe_filename,
 )
@@ -618,7 +619,7 @@ def build_sales_receipt_pdf(
     ))
     story.append(Spacer(1, 8))
     story.append(Paragraph(
-        f"Constancia de ingreso generada por ArreguiHub · {datetime.now().strftime('%d/%m/%Y %H:%M')}",
+        f"Constancia de ingreso generada por ArreguiHub · {_now_vet().strftime('%d/%m/%Y %H:%M')}",
         ParagraphStyle("RecFoot", parent=st["sub"], alignment=1, fontSize=7),
     ))
 
@@ -918,7 +919,7 @@ def build_sales_receipt_batch_pdf(
     ))
     story.append(Spacer(1, 8))
     story.append(Paragraph(
-        f"Constancia consolidada de cobro generada por ArreguiHub · {datetime.now().strftime('%d/%m/%Y %H:%M')}"
+        f"Constancia consolidada de cobro generada por ArreguiHub · {_now_vet().strftime('%d/%m/%Y %H:%M')}"
         + (" · Anexo capture bancario en página siguiente" if (include_proof_attachment and batch.proof_image_url) else ""),
         ParagraphStyle("BatchRecFoot", parent=st["sub"], alignment=1, fontSize=7),
     ))
@@ -977,7 +978,7 @@ def _build_sales_cover_pdf(
             st["title"],
         ),
         Paragraph(
-            f"<b>EXPEDIENTE DE VENTA</b><br/><font size=8 color='#4B5563'>Generado: {datetime.now().strftime('%d/%m/%Y %H:%M')}</font>",
+            f"<b>EXPEDIENTE DE VENTA</b><br/><font size=8 color='#4B5563'>Generado: {_now_vet().strftime('%d/%m/%Y %H:%M')}</font>",
             ParagraphStyle("CovR", parent=st["sub"], alignment=2, fontSize=10),
         ),
     ]], colWidths=[4.5 * inch, 2.9 * inch])
@@ -1564,7 +1565,7 @@ def build_service_annex_pdf(
     story.append(KeepTogether([summary_wrap, Spacer(1, 14)]))
 
     story.append(Paragraph(
-        f"Anexo N° {_esc(annex_ref)} · Documento de soporte sin N° de Control fiscal · Generado por ArreguiHub el {datetime.now().strftime('%d/%m/%Y %H:%M')}",
+        f"Anexo N° {_esc(annex_ref)} · Documento de soporte sin N° de Control fiscal · Generado por ArreguiHub el {_now_vet().strftime('%d/%m/%Y %H:%M')}",
         ParagraphStyle("AnnexFoot", parent=st["sub"], alignment=1, fontSize=7),
     ))
 
@@ -1878,7 +1879,7 @@ def build_customer_statement_pdf(
 
     story.append(Spacer(1, 12))
     story.append(Paragraph(
-        f"Estado de Cuenta generado automáticamente por ArreguiHub · {datetime.now().strftime('%d/%m/%Y %H:%M')}",
+        f"Estado de Cuenta generado automáticamente por ArreguiHub · {_now_vet().strftime('%d/%m/%Y %H:%M')}",
         ParagraphStyle("StmtFoot", parent=st["sub"], alignment=1, fontSize=7),
     ))
     doc.build(story)

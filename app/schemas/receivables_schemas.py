@@ -1,6 +1,7 @@
 from typing import Optional, List, Dict, Any
 from datetime import date, datetime
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_serializer, field_validator
+from ..utils.s3 import normalize_asset_url, sign_asset_url
 
 
 # --- Customer Bank Accounts ---
@@ -254,6 +255,10 @@ class SalesReceiptRead(BaseModel):
     class Config:
         from_attributes = True
 
+    @field_serializer("proof_image_url", "iva_retention_proof_url", "islr_retention_proof_url")
+    def _sign_receipt_urls(self, v: Optional[str]) -> Optional[str]:
+        return sign_asset_url(v)
+
 
 class SalesInvoiceRead(BaseModel):
     id: int
@@ -338,6 +343,11 @@ class SalesReceiptCreate(BaseModel):
     proof_image_url: Optional[str] = None
     observations: Optional[str] = None
 
+    @field_validator("proof_image_url", "iva_retention_proof_url", "islr_retention_proof_url", mode="before")
+    @classmethod
+    def _clean_receipt_create_urls(cls, v):
+        return normalize_asset_url(v) if isinstance(v, str) else v
+
 
 # --- Master Consolidated Receipt Batch (1-to-Many Cobro Múltiple) ---
 class SalesReceiptBatchInvoiceIn(BaseModel):
@@ -351,6 +361,11 @@ class SalesReceiptBatchInvoiceIn(BaseModel):
     islr_retention_pct: float = 0.0
     islr_retention_number: Optional[str] = None
     islr_retention_proof_url: Optional[str] = None
+
+    @field_validator("iva_retention_proof_url", "islr_retention_proof_url", mode="before")
+    @classmethod
+    def _clean_batch_inv_urls(cls, v):
+        return normalize_asset_url(v) if isinstance(v, str) else v
 
 
 class SalesReceiptBatchCreate(BaseModel):
@@ -369,6 +384,11 @@ class SalesReceiptBatchCreate(BaseModel):
     proof_image_url: Optional[str] = None
     observations: Optional[str] = None
     applications: List[SalesReceiptBatchInvoiceIn] = Field(default_factory=list)
+
+    @field_validator("proof_image_url", mode="before")
+    @classmethod
+    def _clean_batch_proof_url(cls, v):
+        return normalize_asset_url(v) if isinstance(v, str) else v
 
 
 class SalesReceiptBatchApplicationRead(BaseModel):
@@ -392,6 +412,10 @@ class SalesReceiptBatchApplicationRead(BaseModel):
     amount_applied_to_invoice: float = 0.0
     exchange_diff_ves: float = 0.0
     invoice_balance_after: float = 0.0
+
+    @field_serializer("iva_retention_proof_url", "islr_retention_proof_url")
+    def _sign_batch_app_urls(self, v: Optional[str]) -> Optional[str]:
+        return sign_asset_url(v)
 
 
 class SalesReceiptBatchRead(BaseModel):
@@ -423,6 +447,10 @@ class SalesReceiptBatchRead(BaseModel):
     observations: Optional[str] = None
     timestamp: datetime
     applications: List[SalesReceiptBatchApplicationRead] = Field(default_factory=list)
+
+    @field_serializer("proof_image_url")
+    def _sign_batch_proof_url(self, v: Optional[str]) -> Optional[str]:
+        return sign_asset_url(v)
 
 
 # --- Correlatives Config ---

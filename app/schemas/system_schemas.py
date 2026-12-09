@@ -1,7 +1,8 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_serializer, field_validator
 from typing import Optional, Dict, Any, List
 from datetime import datetime
 from ..models.base_models import ActionType
+from ..utils.s3 import normalize_asset_url, sign_asset_url
 
 # --- System Settings Schemas ---
 class SystemSettingBase(BaseModel):
@@ -45,12 +46,21 @@ class CompanyFiscalConfigRead(BaseModel):
     fiscal_phone: str
     signature_stamp_url: Optional[str] = None
 
+    @field_serializer("signature_stamp_url")
+    def _sign_stamp_url(self, v: Optional[str]) -> Optional[str]:
+        return sign_asset_url(v)
+
 class CompanyFiscalConfigUpdate(BaseModel):
     legal_name: Optional[str] = None
     rif: Optional[str] = None
     fiscal_address: Optional[str] = None
     fiscal_phone: Optional[str] = None
     signature_stamp_url: Optional[str] = None
+
+    @field_validator("signature_stamp_url", mode="before")
+    @classmethod
+    def _clean_stamp_url(cls, v):
+        return normalize_asset_url(v) if isinstance(v, str) else v
 
 # --- Audit Logs Schemas ---
 class AuditLogBase(BaseModel):

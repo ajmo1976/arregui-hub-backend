@@ -1,7 +1,8 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_serializer, field_validator
 from typing import Optional, List
 from datetime import datetime
 from ..models.inventory_models import MovementType, MovementSource
+from ..utils.s3 import normalize_asset_url, sign_asset_url
 
 # --- Base Schemas ---
 class CategoryBase(BaseModel):
@@ -78,6 +79,11 @@ class ProviderBase(BaseModel):
     sanitary_cert_url: Optional[str] = None
     
     is_active: bool = True
+
+    @field_validator("ruc_doc_url", "sanitary_cert_url", mode="before")
+    @classmethod
+    def _clean_provider_urls(cls, v):
+        return normalize_asset_url(v) if isinstance(v, str) else v
 
 class ProductBase(BaseModel):
     sku: str
@@ -167,12 +173,20 @@ class ProviderDocumentRead(BaseModel):
     class Config:
         from_attributes = True
 
+    @field_serializer("file_path")
+    def _sign_file_path(self, v: str) -> str:
+        return sign_asset_url(v) or v
+
 class ProviderRead(ProviderBase):
     id: int
     islr_concept: Optional[IslrRetentionConceptRead] = None
     documents: List[ProviderDocumentRead] = []
     class Config:
         from_attributes = True
+
+    @field_serializer("ruc_doc_url", "sanitary_cert_url")
+    def _sign_provider_urls(self, v: Optional[str]) -> Optional[str]:
+        return sign_asset_url(v)
 
 class ProductTypeRead(ProductTypeBase):
     id: int
@@ -267,6 +281,11 @@ class PurchaseCreate(BaseModel):
     notes: Optional[str] = None
     items: List[PurchaseItemCreate]
 
+    @field_validator("invoice_image_url", "retention_proof_url", mode="before")
+    @classmethod
+    def _clean_purchase_create_urls(cls, v):
+        return normalize_asset_url(v) if isinstance(v, str) else v
+
 class ExpenseItemSchema(BaseModel):
     description: str
     quantity: float = 1.0
@@ -300,6 +319,11 @@ class ExpensePurchaseCreate(BaseModel):
     mark_as_paid: bool = False
     payment_method: Optional[str] = "Transferencia"
     payment_reference: Optional[str] = None
+
+    @field_validator("invoice_image_url", "retention_proof_url", mode="before")
+    @classmethod
+    def _clean_expense_create_urls(cls, v):
+        return normalize_asset_url(v) if isinstance(v, str) else v
 
 # --- AI Invoice Parsing Schemas ---
 class ParsedInvoiceItem(BaseModel):
@@ -359,6 +383,10 @@ class ParsedInvoiceResponse(BaseModel):
     items: List[ParsedInvoiceItem] = []
     warnings: List[str] = []
 
+    @field_serializer("invoice_image_url")
+    def _sign_parsed_invoice_url(self, v: Optional[str]) -> Optional[str]:
+        return sign_asset_url(v)
+
 class PurchaseUpdate(BaseModel):
     invoice_number: Optional[str] = None
     control_number: Optional[str] = None
@@ -389,6 +417,11 @@ class PurchaseFullUpdate(BaseModel):
     total_amount: Optional[float] = None
     expense_items: Optional[List[ExpenseItemSchema]] = None
 
+    @field_validator("invoice_image_url", "retention_proof_url", mode="before")
+    @classmethod
+    def _clean_purchase_update_urls(cls, v):
+        return normalize_asset_url(v) if isinstance(v, str) else v
+
 class PurchaseDeletePreview(BaseModel):
     can_delete: bool = True
     block_reason: Optional[str] = None
@@ -412,6 +445,10 @@ class ParsedPaymentResponse(BaseModel):
     proof_image_url: Optional[str] = None
     warnings: List[str] = []
 
+    @field_serializer("proof_image_url")
+    def _sign_parsed_pay_url(self, v: Optional[str]) -> Optional[str]:
+        return sign_asset_url(v)
+
 class PaymentBase(BaseModel):
     amount: float
     payment_method: str
@@ -423,6 +460,11 @@ class PaymentBase(BaseModel):
     currency: Optional[str] = "USD"
     exchange_rate: Optional[float] = None
 
+    @field_validator("proof_image_url", mode="before")
+    @classmethod
+    def _clean_payment_proof_url(cls, v):
+        return normalize_asset_url(v) if isinstance(v, str) else v
+
 class PaymentCreate(PaymentBase):
     pass
 
@@ -432,6 +474,10 @@ class PaymentRead(PaymentBase):
     payment_date: datetime
     class Config:
         from_attributes = True
+
+    @field_serializer("proof_image_url")
+    def _sign_payment_proof_url(self, v: Optional[str]) -> Optional[str]:
+        return sign_asset_url(v)
 
 class LinkedDeliveryNoteRead(BaseModel):
     id: int
@@ -443,6 +489,10 @@ class LinkedDeliveryNoteRead(BaseModel):
     items_count: int = 0
     class Config:
         from_attributes = True
+
+    @field_serializer("invoice_image_url")
+    def _sign_note_url(self, v: Optional[str]) -> Optional[str]:
+        return sign_asset_url(v)
 
 class PurchaseRead(BaseModel):
     id: int
@@ -480,6 +530,10 @@ class PurchaseRead(BaseModel):
     timestamp: datetime
     class Config:
         from_attributes = True
+
+    @field_serializer("invoice_image_url", "retention_proof_url")
+    def _sign_purchase_urls(self, v: Optional[str]) -> Optional[str]:
+        return sign_asset_url(v)
 
 class ProviderStats(BaseModel):
     total_purchased: float

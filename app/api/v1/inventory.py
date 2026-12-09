@@ -21,7 +21,7 @@ from .auth import get_current_user
 from .system import get_company_fiscal_data
 from sqlalchemy.orm import selectinload
 from ...schemas import inventory_schemas
-from ...utils.s3 import upload_file_to_s3, upload_bytes_to_s3
+from ...utils.s3 import upload_file_to_s3, upload_bytes_to_s3, normalize_asset_url, sign_asset_url
 from ...services.invoice_parser_service import (
     parse_invoice_files,
     parse_payment_proof_files,
@@ -1248,6 +1248,8 @@ async def _persist_uploads(file_tuples, first_filename: str, prefix: str = "uplo
             content_type="application/pdf",
             prefix=prefix,
         )
+    except RuntimeError as e:
+        raise HTTPException(status_code=502, detail=str(e))
     except Exception as e:
         print(f"Warning: could not persist uploaded document: {e}")
         return None
@@ -1307,7 +1309,11 @@ async def upload_standalone_purchase_attachment(
     saved_url = await _persist_uploads(file_tuples, first_filename, prefix=safe_prefix)
     if not saved_url:
         raise HTTPException(status_code=500, detail="No se pudo guardar el archivo adjunto.")
-    return {"url": saved_url, "files_count": len(file_tuples)}
+    return {
+        "url": sign_asset_url(saved_url),
+        "canonical_url": saved_url,
+        "files_count": len(file_tuples),
+    }
 
 
 @router.post("/purchases/parse-payment", response_model=inventory_schemas.ParsedPaymentResponse)
@@ -2308,6 +2314,7 @@ def get_accounting_packet_pdf(
     ).first()
     fallback_bcv = float(latest_rate_obj.rate_value) if latest_rate_obj and latest_rate_obj.rate_value else None
 
+    missing_attachments: List[str] = []
     pdf_bytes = build_accounting_packet_pdf(
         purchase,
         list(child_notes),
@@ -2316,6 +2323,7 @@ def get_accounting_packet_pdf(
         include_retention=include_retention,
         company_fiscal=company_fiscal,
         fallback_bcv_rate=fallback_bcv,
+        missing_out=missing_attachments,
     )
     date_part = purchase.invoice_date.strftime("%Y-%m-%d") if purchase.invoice_date else "SIN_FECHA"
     prov_part = "".join(c if c.isalnum() else "_" for c in (purchase.provider.name if purchase.provider else "PROVEEDOR"))[:28].strip("_")
@@ -2323,10 +2331,14 @@ def get_accounting_packet_pdf(
     filename = f"{date_part}_{prov_part}_{inv_part}.pdf"
     disposition = "attachment" if download else "inline"
 
+    resp_headers = {"Content-Disposition": f'{disposition}; filename="{filename}"'}
+    if missing_attachments:
+        resp_headers["X-Missing-Attachments"] = str(len(missing_attachments))
+
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
+        headers=resp_headers,
     )
 
 
@@ -2465,7 +2477,7 @@ async def record_payment(
             )
 
     # Handle Proof Image (newly uploaded file takes precedence over pre-saved scanned URL)
-    proof_url = (proof_image_url or "").strip() or None
+    proof_url = normalize_asset_url(proof_image_url)
     if proof_image and proof_image.filename:
         proof_url = await upload_file_to_s3(proof_image, prefix="uploads/payments")
 
@@ -2540,16 +2552,27 @@ def get_payment_voucher_pdf(
     ).all()
 
     company_fiscal = get_company_fiscal_data(session)
-    pdf_bytes = build_payment_voucher_pdf(purchase, payment, list(child_notes), company_fiscal=company_fiscal)
+    missing_attachments: List[str] = []
+    pdf_bytes = build_payment_voucher_pdf(
+        purchase,
+        payment,
+        list(child_notes),
+        company_fiscal=company_fiscal,
+        missing_out=missing_attachments,
+    )
     pay_dt = payment.payment_date.strftime("%Y-%m-%d") if payment.payment_date else "SIN_FECHA"
     inv_part = "".join(c if c.isalnum() else "_" for c in (purchase.invoice_number or str(id)))[:20]
     filename = f"Comprobante_Pago_{pay_dt}_Fact_{inv_part}_P{payment.id}.pdf"
     disposition = "attachment" if download else "inline"
 
+    resp_headers = {"Content-Disposition": f'{disposition}; filename="{filename}"'}
+    if missing_attachments:
+        resp_headers["X-Missing-Attachments"] = str(len(missing_attachments))
+
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
+        headers=resp_headers,
     )
 
 
@@ -2596,7 +2619,7 @@ async def update_payment(
     if proof_image and proof_image.filename:
         db_payment.proof_image_url = await upload_file_to_s3(proof_image, prefix="uploads/payments")
     elif proof_image_url is not None:
-        db_payment.proof_image_url = proof_image_url.strip() or None
+        db_payment.proof_image_url = normalize_asset_url(proof_image_url)
 
     db_payment.updated_by = current_user.id
     session.add(db_payment)

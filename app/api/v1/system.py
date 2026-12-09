@@ -7,7 +7,7 @@ from ...models.system_models import SystemSetting, SystemParameter
 from ...models.currency_models import ExchangeRate
 from ...models.user_models import User
 from ...models.base_models import AuditLog, ActionType
-from ...utils.s3 import upload_file_to_s3
+from ...utils.s3 import upload_file_to_s3, normalize_asset_url
 from datetime import datetime, timezone, timedelta
 from ...schemas.system_schemas import (
     SystemSettingRead, SystemSettingUpdate, EmailConfigUpdate,
@@ -289,7 +289,7 @@ def update_company_fiscal_settings(
     if config.fiscal_phone is not None:
         _upsert("COMPANY_FISCAL_PHONE", config.fiscal_phone.strip(), "Teléfono Fiscal del Agente de Retención")
     if config.signature_stamp_url is not None:
-        _upsert("COMPANY_SIGNATURE_STAMP_URL", config.signature_stamp_url.strip(), "URL de imagen PNG de Firma y Sello Digital")
+        _upsert("COMPANY_SIGNATURE_STAMP_URL", normalize_asset_url(config.signature_stamp_url) or "", "URL de imagen PNG de Firma y Sello Digital")
 
     session.commit()
     return get_company_fiscal_data(session)

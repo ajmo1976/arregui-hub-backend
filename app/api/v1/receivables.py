@@ -61,7 +61,7 @@ from ...services.receivables_pdf_service import (
     build_sales_receipt_pdf,
     build_service_annex_pdf,
 )
-from ...utils.s3 import upload_bytes_to_s3
+from ...utils.s3 import upload_bytes_to_s3, normalize_asset_url, sign_asset_url
 from .auth import get_current_user
 from .system import get_company_fiscal_data
 
@@ -2389,7 +2389,7 @@ async def upload_receivables_attachment(
         merged = merge_uploads_to_pdf(file_tuples)
         url = await upload_bytes_to_s3(merged, "comprobante_unificado.pdf", "application/pdf", prefix=safe_prefix)
 
-    return {"url": url}
+    return {"url": sign_asset_url(url), "canonical_url": url}
 
 
 @router.post("/invoices/{invoice_id}/receipts", response_model=SalesReceiptRead)

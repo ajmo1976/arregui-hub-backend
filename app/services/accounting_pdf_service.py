@@ -4,7 +4,7 @@ import logging
 import os
 import re
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from xml.sax.saxutils import escape as xml_escape
 
@@ -20,8 +20,15 @@ from reportlab.pdfgen import canvas as rl_canvas
 from reportlab.platypus import Image as RLImage, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from ..models.inventory_models import InventoryPurchase, InventoryPayment
+from ..utils.s3 import download_bytes_from_s3, extract_s3_bucket_and_key
 
 logger = logging.getLogger(__name__)
+
+VET_TZ = timezone(timedelta(hours=-4))
+
+
+def _now_vet() -> datetime:
+    return datetime.now(VET_TZ)
 
 PAGE_W, PAGE_H = letter  # 612 x 792 pt
 
@@ -100,14 +107,25 @@ def _safe_filename(text: str, max_len: int = 36) -> str:
 
 def _load_asset_bytes(url: Optional[str]) -> Optional[Tuple[bytes, str]]:
     """
-    Loads file bytes from local `static/...` path or remote HTTP(S) URL (e.g. S3).
+    Loads file bytes from:
+      1. Private project S3 bucket via boto3 (direct authenticated get_object),
+      2. External HTTP(S) URL via requests, or
+      3. Local `static/...` path (development fallback).
     Returns (bytes, extension_lower) or None if unavailable.
     """
     if not url:
         return None
     url_clean = url.strip()
+    if not url_clean:
+        return None
+
+    # 1. Direct authenticated read from private ArreguiHub S3 bucket
+    if extract_s3_bucket_and_key(url_clean):
+        return download_bytes_from_s3(url_clean)
+
     ext = os.path.splitext(url_clean.split("?")[0])[1].lower()
 
+    # 2. External HTTP(S) URL
     if url_clean.startswith("http://") or url_clean.startswith("https://"):
         try:
             resp = requests.get(url_clean, timeout=20)
@@ -125,8 +143,8 @@ def _load_asset_bytes(url: Optional[str]) -> Optional[Tuple[bytes, str]]:
             logger.warning(f"No se pudo descargar anexo remoto {url_clean}: {e}")
             return None
 
-    # Local static path (relative to backend/ working directory)
-    rel_path = url_clean.lstrip("/")
+    # 3. Local static path (relative to backend/ working directory)
+    rel_path = url_clean.split("?")[0].lstrip("/")
     candidates = [
         rel_path,
         os.path.join("backend", rel_path),
@@ -227,13 +245,13 @@ def merge_uploads_to_pdf(file_tuples: List[Tuple[bytes, str]]) -> bytes:
     return out.getvalue()
 
 
-def _append_asset_to_writer(
+def _append_loaded_asset_to_writer(
     writer: PdfWriter,
-    url: Optional[str],
+    loaded: Optional[Tuple[bytes, str]],
+    url_ref: Optional[str],
     header_label: str,
     sub_label: Optional[str] = None,
 ) -> bool:
-    loaded = _load_asset_bytes(url)
     if not loaded:
         return False
     raw_bytes, ext = loaded
@@ -251,14 +269,27 @@ def _append_asset_to_writer(
                 writer.add_page(page)
             return True
     except Exception as e:
-        logger.warning(f"No se pudo anexar archivo {url} al PDF contable: {e}")
+        logger.warning(f"No se pudo anexar archivo {url_ref} al PDF contable: {e}")
         return False
+
+
+def _append_asset_to_writer(
+    writer: PdfWriter,
+    url: Optional[str],
+    header_label: str,
+    sub_label: Optional[str] = None,
+) -> bool:
+    loaded = _load_asset_bytes(url)
+    return _append_loaded_asset_to_writer(writer, loaded, url, header_label=header_label, sub_label=sub_label)
 
 
 def _build_cover_sheet_pdf(
     purchase: InventoryPurchase,
     linked_notes: List[InventoryPurchase],
     company_fiscal: Optional[Dict[str, Any]] = None,
+    invoice_loaded: Optional[bool] = None,
+    payment_loaded_map: Optional[Dict[int, bool]] = None,
+    missing_labels: Optional[List[str]] = None,
 ) -> bytes:
     """
     Builds Page 1 (Carátula / Resumen Contable) for the accounting folder.
@@ -329,7 +360,7 @@ def _build_cover_sheet_pdf(
             title_style,
         ),
         Paragraph(
-            f"<b>EXPEDIENTE CONTABLE</b><br/><font size=8 color='#4B5563'>Emitido: {datetime.now().strftime('%d/%m/%Y %H:%M')}</font>",
+            f"<b>EXPEDIENTE CONTABLE</b><br/><font size=8 color='#4B5563'>Emitido: {_now_vet().strftime('%d/%m/%Y %H:%M')}</font>",
             ParagraphStyle("RightH", parent=sub_style, alignment=2, fontSize=10),
         ),
     ]]
@@ -576,12 +607,19 @@ def _build_cover_sheet_pdf(
         Paragraph("<b>Monto</b>", cell_bold),
     ]]
     for pay in (purchase.payments or []):
+        if pay.proof_image_url:
+            if payment_loaded_map is not None and not payment_loaded_map.get(pay.id, True):
+                anexo_txt = "<font color='#B45309'><b>No disponible</b></font>"
+            else:
+                anexo_txt = "Sí"
+        else:
+            anexo_txt = "No"
         pay_rows.append([
             Paragraph(_fmt_date(pay.payment_date), cell_style),
             Paragraph(pay.payment_method or "---", cell_style),
             Paragraph(pay.bank_name or "---", cell_style),
             Paragraph(pay.reference_number or "---", cell_style),
-            Paragraph("Sí" if pay.proof_image_url else "No", cell_style),
+            Paragraph(anexo_txt, cell_style),
             Paragraph(_fmt_money(pay.amount, pay.currency or cur), cell_bold),
         ])
     if len(pay_rows) == 1:
@@ -611,11 +649,48 @@ def _build_cover_sheet_pdf(
         story.append(Paragraph(f"<b>Observaciones:</b> {purchase.notes}", cell_style))
 
     story.append(Spacer(1, 10))
+    if purchase.invoice_image_url:
+        if invoice_loaded is False:
+            inv_attach_str = "<font color='#B45309'><b>NO DISPONIBLE (requiere re-carga)</b></font>"
+        else:
+            inv_attach_str = "SÍ"
+    else:
+        inv_attach_str = "NO"
+
+    payments_list = purchase.payments or []
+    if payment_loaded_map is not None:
+        attached_pays = sum(1 for p in payments_list if p.proof_image_url and payment_loaded_map.get(p.id, False))
+    else:
+        attached_pays = sum(1 for p in payments_list if p.proof_image_url)
+
     attachments_summary = [
-        f"Factura original adjunta: {'SÍ' if purchase.invoice_image_url else 'NO'}",
-        f"Comprobante(s) de pago adjuntos: {sum(1 for p in (purchase.payments or []) if p.proof_image_url)} de {len(purchase.payments or [])}",
+        f"Factura original adjunta: {inv_attach_str}",
+        f"Comprobante(s) de pago adjuntos: {attached_pays} de {len(payments_list)}",
     ]
     story.append(Paragraph(" · ".join(attachments_summary), sub_style))
+
+    if missing_labels:
+        story.append(Spacer(1, 8))
+        warn_items = ", ".join(_esc(lbl) for lbl in missing_labels)
+        warn_tbl = Table(
+            [[
+                Paragraph(
+                    f"<b>Aviso de respaldos faltantes:</b> No se encontraron en almacenamiento los siguientes anexos: "
+                    f"{warn_items}. Por favor vuelve a adjuntarlos desde el detalle de la factura para regenerar el expediente completo.",
+                    ParagraphStyle("WarnBox", parent=cell_style, fontSize=7.8, leading=10.5, textColor=colors.HexColor("#92400E")),
+                )
+            ]],
+            colWidths=[7.4 * inch],
+        )
+        warn_tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FFFBEB")),
+            ("BOX", (0, 0), (-1, -1), 0.75, colors.HexColor("#F59E0B")),
+            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+            ("TOPPADDING", (0, 0), (-1, -1), 6),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ]))
+        story.append(warn_tbl)
 
     doc.build(story)
     return buf.getvalue()
@@ -760,7 +835,7 @@ def _compute_purchase_fiscal_breakdown(
         [p for p in (purchase.payments or []) if p.payment_date],
         key=lambda p: p.payment_date,
     )
-    ret_date = purchase.iva_retention_date or (payments_sorted[-1].payment_date if payments_sorted else None) or purchase.invoice_date or datetime.now()
+    ret_date = purchase.iva_retention_date or (payments_sorted[-1].payment_date if payments_sorted else None) or purchase.invoice_date or _now_vet()
 
     # Compute ISLR base: when expense items explicitly mark applies_islr=True, use only those items' net base
     islr_base_val = (
@@ -1236,7 +1311,7 @@ def _build_islr_retention_page_pdf(
     st = _get_retention_styles()
     ret_dt = fiscal["ret_date"]
     period_str = ret_dt.strftime("%Y-%m") if hasattr(ret_dt, "strftime") else str(ret_dt)[:7]
-    ym_compact = ret_dt.strftime("%Y%m") if hasattr(ret_dt, "strftime") else datetime.now().strftime("%Y%m")
+    ym_compact = ret_dt.strftime("%Y%m") if hasattr(ret_dt, "strftime") else _now_vet().strftime("%Y%m")
     islr_code = f"ISLR-{ym_compact}-{int(purchase.id or 0):05d}"
     cur = fiscal["display_cur"]
 
@@ -1409,6 +1484,7 @@ def build_accounting_packet_pdf(
     include_retention: bool = True,
     company_fiscal: Optional[Dict[str, Any]] = None,
     fallback_bcv_rate: Optional[float] = None,
+    missing_out: Optional[List[str]] = None,
 ) -> bytes:
     """
     Generates a unified PDF ready for printing/archiving in the accounting folder:
@@ -1422,16 +1498,58 @@ def build_accounting_packet_pdf(
     prov_name = purchase.provider.name if purchase.provider else "Proveedor"
     cur = (purchase.currency or "USD").upper()
 
+    # Pre-load attachments once so the cover sheet reflects real availability accurately
+    missing_labels: List[str] = []
+    inv_loaded_tuple: Optional[Tuple[bytes, str]] = None
+    invoice_loaded: Optional[bool] = None
+    if purchase.invoice_image_url:
+        inv_loaded_tuple = _load_asset_bytes(purchase.invoice_image_url)
+        invoice_loaded = inv_loaded_tuple is not None
+        if not invoice_loaded:
+            missing_labels.append(f"Factura Original #{purchase.invoice_number}")
+
+    payment_loaded_tuples: Dict[int, Optional[Tuple[bytes, str]]] = {}
+    payment_loaded_map: Dict[int, bool] = {}
+    for idx, pay in enumerate(purchase.payments or [], start=1):
+        if pay.proof_image_url:
+            loaded_p = _load_asset_bytes(pay.proof_image_url)
+            payment_loaded_tuples[pay.id] = loaded_p
+            ok_p = loaded_p is not None
+            payment_loaded_map[pay.id] = ok_p
+            if not ok_p:
+                ref_part = f" (Ref. {pay.reference_number})" if pay.reference_number else ""
+                missing_labels.append(f"Comprobante de Pago #{idx}{ref_part}")
+
+    note_loaded_tuples: Dict[int, Optional[Tuple[bytes, str]]] = {}
+    if include_notes and linked_notes:
+        for note in linked_notes:
+            if note.invoice_image_url:
+                loaded_n = _load_asset_bytes(note.invoice_image_url)
+                note_loaded_tuples[note.id] = loaded_n
+                if loaded_n is None:
+                    missing_labels.append(f"Nota de Entrega #{note.invoice_number}")
+
+    if missing_out is not None:
+        missing_out.extend(missing_labels)
+
     if include_cover:
-        cover_bytes = _build_cover_sheet_pdf(purchase, linked_notes, company_fiscal=company_fiscal)
+        cover_bytes = _build_cover_sheet_pdf(
+            purchase,
+            linked_notes,
+            company_fiscal=company_fiscal,
+            invoice_loaded=invoice_loaded,
+            payment_loaded_map=payment_loaded_map,
+            missing_labels=missing_labels,
+        )
         cover_reader = PdfReader(io.BytesIO(cover_bytes))
         for page in cover_reader.pages:
             writer.add_page(page)
 
     # 2. Original Invoice Attachment
-    if purchase.invoice_image_url:
-        _append_asset_to_writer(
+    if purchase.invoice_image_url and inv_loaded_tuple is not None:
+        _append_loaded_asset_to_writer(
             writer,
+            inv_loaded_tuple,
             purchase.invoice_image_url,
             header_label=f"FACTURA ORIGINAL #{purchase.invoice_number} · {prov_name}",
             sub_label=f"Fecha: {_fmt_date(purchase.invoice_date)} · Total: {_fmt_money(purchase.total_amount, cur)}",
@@ -1439,9 +1557,11 @@ def build_accounting_packet_pdf(
 
     # 3. Payment Proofs
     for idx, pay in enumerate(purchase.payments or [], start=1):
-        if pay.proof_image_url:
-            _append_asset_to_writer(
+        loaded_p = payment_loaded_tuples.get(pay.id)
+        if pay.proof_image_url and loaded_p is not None:
+            _append_loaded_asset_to_writer(
                 writer,
+                loaded_p,
                 pay.proof_image_url,
                 header_label=f"COMPROBANTE DE PAGO #{idx} · Factura #{purchase.invoice_number}",
                 sub_label=(
@@ -1455,9 +1575,11 @@ def build_accounting_packet_pdf(
     # 4. Linked Delivery Notes
     if include_notes and linked_notes:
         for note in linked_notes:
-            if note.invoice_image_url:
-                _append_asset_to_writer(
+            loaded_n = note_loaded_tuples.get(note.id)
+            if note.invoice_image_url and loaded_n is not None:
+                _append_loaded_asset_to_writer(
                     writer,
+                    loaded_n,
                     note.invoice_image_url,
                     header_label=f"NOTA DE ENTREGA SOPORTE #{note.invoice_number} · Factura #{purchase.invoice_number}",
                     sub_label=f"Fecha entrega: {_fmt_date(note.invoice_date)} · Proveedor: {prov_name}",
@@ -1478,7 +1600,14 @@ def build_accounting_packet_pdf(
 
     # Fallback: if user disabled cover AND there were no attachments at all, include cover so PDF is never 0 pages
     if len(writer.pages) == 0:
-        cover_bytes = _build_cover_sheet_pdf(purchase, linked_notes, company_fiscal=company_fiscal)
+        cover_bytes = _build_cover_sheet_pdf(
+            purchase,
+            linked_notes,
+            company_fiscal=company_fiscal,
+            invoice_loaded=invoice_loaded,
+            payment_loaded_map=payment_loaded_map,
+            missing_labels=missing_labels,
+        )
         cover_reader = PdfReader(io.BytesIO(cover_bytes))
         for page in cover_reader.pages:
             writer.add_page(page)
@@ -1649,6 +1778,7 @@ def _build_payment_voucher_cover_pdf(
     payment: InventoryPayment,
     linked_notes: List[InventoryPurchase],
     company_fiscal: Optional[Dict[str, Any]] = None,
+    proof_loaded: Optional[bool] = None,
 ) -> bytes:
     """
     Builds Page 1 of the formal Comprobante de Pago / Egreso PDF.
@@ -1754,7 +1884,7 @@ def _build_payment_voucher_cover_pdf(
     this_pay_amount = float(payment.amount or 0.0)
     bcv_rate = float(purchase.exchange_rate or payment.exchange_rate or 0.0)
 
-    pay_dt = payment.payment_date or datetime.now()
+    pay_dt = payment.payment_date or _now_vet()
     voucher_code = f"CP-{pay_dt.strftime('%Y%m')}-{int(payment.id or 0):05d}"
 
     story = []
@@ -1936,7 +2066,16 @@ def _build_payment_voucher_cover_pdf(
             Paragraph("<b>Monto Transferido:</b>", cell_bold),
             Paragraph(f"<b>{_fmt_money(this_pay_amount, pay_cur)}</b>", cell_style),
             Paragraph("<b>Evidencia Adjunta:</b>", cell_bold),
-            Paragraph("Sí (anexa en página siguiente)" if payment.proof_image_url else "No adjuntada", cell_style),
+            Paragraph(
+                (
+                    "<font color='#B45309'><b>No disponible (requiere re-carga)</b></font>"
+                    if proof_loaded is False
+                    else "Sí (anexa en página siguiente)"
+                )
+                if payment.proof_image_url
+                else "No adjuntada",
+                cell_style,
+            ),
         ],
     ]
     if payment.observations:
@@ -1964,7 +2103,7 @@ def _build_payment_voucher_cover_pdf(
 
     story.append(Spacer(1, 18))
     story.append(Paragraph(
-        f"Generado automáticamente por ArreguiHub el {datetime.now().strftime('%d/%m/%Y %H:%M')}.",
+        f"Generado automáticamente por ArreguiHub el {_now_vet().strftime('%d/%m/%Y %H:%M')}.",
         ParagraphStyle("FooterNote", parent=sub_style, fontSize=7.5, alignment=1),
     ))
 
@@ -1977,6 +2116,7 @@ def build_payment_voucher_pdf(
     payment: InventoryPayment,
     linked_notes: Optional[List[InventoryPurchase]] = None,
     company_fiscal: Optional[Dict[str, Any]] = None,
+    missing_out: Optional[List[str]] = None,
 ) -> bytes:
     """
     Generates the complete Comprobante de Pago PDF:
@@ -1984,16 +2124,31 @@ def build_payment_voucher_pdf(
       2. Attached Bank Transfer Evidence (image/PDF) if uploaded on the payment
     """
     writer = PdfWriter()
-    cover_bytes = _build_payment_voucher_cover_pdf(purchase, payment, linked_notes or [], company_fiscal=company_fiscal)
+    loaded_proof: Optional[Tuple[bytes, str]] = None
+    proof_loaded: Optional[bool] = None
+    if payment.proof_image_url:
+        loaded_proof = _load_asset_bytes(payment.proof_image_url)
+        proof_loaded = loaded_proof is not None
+        if not proof_loaded and missing_out is not None:
+            missing_out.append("Evidencia de Transferencia Bancaria")
+
+    cover_bytes = _build_payment_voucher_cover_pdf(
+        purchase,
+        payment,
+        linked_notes or [],
+        company_fiscal=company_fiscal,
+        proof_loaded=proof_loaded,
+    )
     cover_reader = PdfReader(io.BytesIO(cover_bytes))
     for page in cover_reader.pages:
         writer.add_page(page)
 
-    if payment.proof_image_url:
+    if payment.proof_image_url and loaded_proof is not None:
         prov_name = purchase.provider.name if purchase.provider else "Proveedor"
         pay_cur = (payment.currency or purchase.currency or "USD").upper()
-        _append_asset_to_writer(
+        _append_loaded_asset_to_writer(
             writer,
+            loaded_proof,
             payment.proof_image_url,
             header_label=f"EVIDENCIA DE TRANSFERENCIA BANCARIA · Factura #{purchase.invoice_number} · {prov_name}",
             sub_label=(
