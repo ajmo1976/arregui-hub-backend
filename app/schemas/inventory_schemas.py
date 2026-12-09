@@ -273,6 +273,7 @@ class ExpenseItemSchema(BaseModel):
     unit_price: float = 0.0
     discount: float = 0.0
     tax_percentage: float = 16.0
+    applies_islr: Optional[bool] = False
     total: float = 0.0
 
 class ExpensePurchaseCreate(BaseModel):

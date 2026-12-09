@@ -208,18 +208,15 @@ def _inv_amount_to_usd_ves(amount: float, currency: str, inv_rate: float, fallba
     return round(amount / rate, 2), round(amount, 2)
 
 
-def _compute_customer_kpis(session: Session, customer: Customer, latest_bcv_rate: float) -> CustomerKPIs:
-    _sync_overdue_statuses(session, customer_id=customer.id)
-    credit_usd, credit_ves = _sync_customer_credit_balance(session, customer)
-
-    invs = session.exec(
-        select(SalesInvoice).where(
-            SalesInvoice.customer_id == customer.id,
-            SalesInvoice.status != "Anulada",
-        )
-    ).all()
-
-    today = _vet_today()
+def _build_customer_kpis_from_records(
+    customer: Customer,
+    invs: List[SalesInvoice],
+    credit_usd: float,
+    credit_ves: float,
+    latest_bcv_rate: float,
+    today: Optional[date] = None,
+) -> CustomerKPIs:
+    today = today or _vet_today()
     total_rec_usd = 0.0
     total_rec_ves = 0.0
     overdue_usd = 0.0
@@ -287,6 +284,19 @@ def _compute_customer_kpis(session: Session, customer: Customer, latest_bcv_rate
         aging_16_30_usd=round(aging_16_30, 2),
         aging_over_30_usd=round(aging_over_30, 2),
     )
+
+
+def _compute_customer_kpis(session: Session, customer: Customer, latest_bcv_rate: float) -> CustomerKPIs:
+    _sync_overdue_statuses(session, customer_id=customer.id)
+    credit_usd, credit_ves = _sync_customer_credit_balance(session, customer)
+
+    invs = session.exec(
+        select(SalesInvoice).where(
+            SalesInvoice.customer_id == customer.id,
+            SalesInvoice.status != "Anulada",
+        )
+    ).all()
+    return _build_customer_kpis_from_records(customer, invs, credit_usd, credit_ves, latest_bcv_rate)
 
 
 def _serialize_invoice(inv: SalesInvoice, session: Session, include_children: bool = True) -> SalesInvoiceRead:
@@ -575,9 +585,44 @@ def list_customers(
         ]
 
     latest_rate = _get_latest_bcv_rate(session)
+    invs_by_cust: Dict[int, List[SalesInvoice]] = {}
+    credit_by_cust: Dict[int, tuple[float, float]] = {}
+
+    if include_kpis and customers:
+        _sync_overdue_statuses(session)
+        cust_ids = [c.id for c in customers if c.id is not None]
+
+        all_invs = session.exec(
+            select(SalesInvoice).where(
+                SalesInvoice.customer_id.in_(cust_ids),
+                SalesInvoice.status != "Anulada",
+            )
+        ).all()
+        for inv in all_invs:
+            invs_by_cust.setdefault(inv.customer_id, []).append(inv)
+
+        all_credits = session.exec(
+            select(CustomerCreditLedger).where(CustomerCreditLedger.customer_id.in_(cust_ids))
+        ).all()
+        raw_credit: Dict[int, List[float]] = {}
+        for e in all_credits:
+            sign = 1.0 if e.entry_type == "CREDIT" else -1.0
+            pair = raw_credit.setdefault(e.customer_id, [0.0, 0.0])
+            pair[0] += sign * float(e.amount_usd or 0.0)
+            pair[1] += sign * float(e.amount_ves or 0.0)
+        for cid, (u_val, v_val) in raw_credit.items():
+            credit_by_cust[cid] = (round(max(0.0, u_val), 2), round(max(0.0, v_val), 2))
+
+    today = _vet_today()
     results: List[CustomerRead] = []
     for c in customers:
-        kpis = _compute_customer_kpis(session, c, latest_rate) if include_kpis else None
+        if include_kpis:
+            c_usd, c_ves = credit_by_cust.get(c.id or 0, (0.0, 0.0))
+            kpis = _build_customer_kpis_from_records(
+                c, invs_by_cust.get(c.id or 0, []), c_usd, c_ves, latest_rate, today=today
+            )
+        else:
+            kpis = None
         results.append(
             CustomerRead(
                 **c.model_dump(),

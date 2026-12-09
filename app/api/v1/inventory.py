@@ -1344,6 +1344,7 @@ def download_accounting_batch_zip(
         .where(InventoryPurchase.document_type == "Factura")
         .options(
             joinedload(InventoryPurchase.provider).joinedload(Provider.islr_concept),
+            joinedload(InventoryPurchase.provider).selectinload(Provider.documents),
             selectinload(InventoryPurchase.items).joinedload(InventoryMovement.product),
             selectinload(InventoryPurchase.items).joinedload(InventoryMovement.warehouse),
             selectinload(InventoryPurchase.payments),
@@ -2272,6 +2273,7 @@ def get_accounting_packet_pdf(
         .where(InventoryPurchase.id == id)
         .options(
             joinedload(InventoryPurchase.provider).joinedload(Provider.islr_concept),
+            joinedload(InventoryPurchase.provider).selectinload(Provider.documents),
             selectinload(InventoryPurchase.items).joinedload(InventoryMovement.product),
             selectinload(InventoryPurchase.items).joinedload(InventoryMovement.warehouse),
             selectinload(InventoryPurchase.payments),
@@ -2643,6 +2645,7 @@ def _build_enriched_purchase(purchase_id: int, session: Session) -> inventory_sc
         .where(InventoryPurchase.id == purchase_id)
         .options(
             joinedload(InventoryPurchase.provider).joinedload(Provider.islr_concept),
+            joinedload(InventoryPurchase.provider).selectinload(Provider.documents),
             selectinload(InventoryPurchase.items).joinedload(InventoryMovement.product),
             selectinload(InventoryPurchase.items).joinedload(InventoryMovement.warehouse),
             selectinload(InventoryPurchase.payments),
@@ -2711,6 +2714,7 @@ def read_purchases(
         select(InventoryPurchase)
         .options(
             joinedload(InventoryPurchase.provider).joinedload(Provider.islr_concept),
+            joinedload(InventoryPurchase.provider).selectinload(Provider.documents),
             selectinload(InventoryPurchase.items).joinedload(InventoryMovement.product),
             selectinload(InventoryPurchase.items).joinedload(InventoryMovement.warehouse),
             selectinload(InventoryPurchase.payments),

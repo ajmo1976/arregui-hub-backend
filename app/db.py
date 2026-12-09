@@ -56,6 +56,20 @@ def init_db():
         conn.execute(text("ALTER TABLE inventory_purchase ADD COLUMN IF NOT EXISTS parent_invoice_id INTEGER REFERENCES inventory_purchase(id)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inventory_purchase_iva_retention_number ON inventory_purchase (iva_retention_number)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inventory_purchase_parent_invoice_id ON inventory_purchase (parent_invoice_id)"))
+        # Performance indexes for Fiscal Books, Accounts Payable, Inventory Kardex & Receivables
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inventory_purchase_invoice_date ON inventory_purchase (invoice_date)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inventory_purchase_doc_type_date ON inventory_purchase (document_type, invoice_date)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inventory_purchase_provider_id ON inventory_purchase (provider_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inventory_purchase_payment_status ON inventory_purchase (payment_status)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inventory_payment_purchase_id ON inventory_payment (purchase_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inventory_payment_payment_date ON inventory_payment (payment_date)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inventory_movement_purchase_id ON inventory_movement (purchase_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inventory_movement_product_id ON inventory_movement (product_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inventory_movement_warehouse_id ON inventory_movement (warehouse_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_inventory_movement_timestamp ON inventory_movement (timestamp)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_provider_document_provider_id ON provider_document (provider_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_sales_invoice_issue_date_id ON sales_invoice (issue_date, id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_sales_invoice_status_due_date ON sales_invoice (status, due_date)"))
 
         # Services <-> Receivables bidirectional integration migrations
         conn.execute(text("ALTER TABLE catering_menu_item ADD COLUMN IF NOT EXISTS product_id INTEGER REFERENCES product(id)"))

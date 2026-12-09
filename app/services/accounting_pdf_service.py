@@ -490,26 +490,40 @@ def _build_cover_sheet_pdf(
 
     # Items / Concepts Section
     story.append(Paragraph("DETALLE DE ÍTEMS / CONCEPTOS", section_style))
-    item_rows = [[
-        Paragraph("<b>Descripción / Producto</b>", cell_bold),
-        Paragraph("<b>Cant.</b>", cell_bold),
-        Paragraph("<b>Unitario</b>", cell_bold),
-        Paragraph("<b>IVA</b>", cell_bold),
-        Paragraph("<b>Total</b>", cell_bold),
-    ]]
+    has_item_islr = is_expense and any(it.get("applies_islr") is True for it in (purchase.expense_items or []))
+    if has_item_islr:
+        item_rows = [[
+            Paragraph("<b>Descripción / Producto</b>", cell_bold),
+            Paragraph("<b>Cant.</b>", cell_bold),
+            Paragraph("<b>Unitario</b>", cell_bold),
+            Paragraph("<b>IVA</b>", cell_bold),
+            Paragraph("<b>ISLR</b>", cell_bold),
+            Paragraph("<b>Total</b>", cell_bold),
+        ]]
+    else:
+        item_rows = [[
+            Paragraph("<b>Descripción / Producto</b>", cell_bold),
+            Paragraph("<b>Cant.</b>", cell_bold),
+            Paragraph("<b>Unitario</b>", cell_bold),
+            Paragraph("<b>IVA</b>", cell_bold),
+            Paragraph("<b>Total</b>", cell_bold),
+        ]]
     if is_expense:
         for it in (purchase.expense_items or []):
             qty = float(it.get("quantity", 1) or 1)
             unit_p = float(it.get("unit_price", 0) or 0)
             tax_p = float(it.get("tax_percentage", 0) or 0)
             tot_p = float(it.get("total", qty * unit_p * (1 + tax_p / 100.0)) or 0)
-            item_rows.append([
+            row_cells = [
                 Paragraph(str(it.get("description") or "---"), cell_style),
                 Paragraph(f"{qty:g}", cell_style),
                 Paragraph(_fmt_money(unit_p, cur), cell_style),
                 Paragraph("Exento" if tax_p == 0 else f"{tax_p:g}%", cell_style),
-                Paragraph(_fmt_money(tot_p, cur), cell_bold),
-            ])
+            ]
+            if has_item_islr:
+                row_cells.append(Paragraph("<b>Sí</b>" if it.get("applies_islr") else "No", cell_style))
+            row_cells.append(Paragraph(_fmt_money(tot_p, cur), cell_bold))
+            item_rows.append(row_cells)
     else:
         all_movs = list(purchase.items or [])
         for ln in linked_notes:
@@ -530,9 +544,15 @@ def _build_cover_sheet_pdf(
             ])
 
     if len(item_rows) == 1:
-        item_rows.append([Paragraph("Sin líneas registradas", cell_style), "", "", "", ""])
+        empty_cols = ["", "", "", "", ""] if has_item_islr else ["", "", "", ""]
+        item_rows.append([Paragraph("Sin líneas registradas", cell_style), *empty_cols])
 
-    items_tbl = Table(item_rows, colWidths=[3.5 * inch, 0.65 * inch, 1.15 * inch, 0.7 * inch, 1.4 * inch], repeatRows=1)
+    item_col_widths = (
+        [3.05 * inch, 0.6 * inch, 1.1 * inch, 0.65 * inch, 0.65 * inch, 1.35 * inch]
+        if has_item_islr
+        else [3.5 * inch, 0.65 * inch, 1.15 * inch, 0.7 * inch, 1.4 * inch]
+    )
+    items_tbl = Table(item_rows, colWidths=item_col_widths, repeatRows=1)
     items_tbl.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F3F4F6")),
         ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#E5E7EB")),
@@ -742,6 +762,25 @@ def _compute_purchase_fiscal_breakdown(
     )
     ret_date = purchase.iva_retention_date or (payments_sorted[-1].payment_date if payments_sorted else None) or purchase.invoice_date or datetime.now()
 
+    # Compute ISLR base: when expense items explicitly mark applies_islr=True, use only those items' net base
+    islr_base_val = (
+        round(exempt_val + taxable_val, 2)
+        if (exempt_val > 0 or taxable_val > 0)
+        else max(0.0, round(gross_val - tax_val, 2))
+    )
+    if (purchase.purchase_type or "") == "Gasto / Servicio" and purchase.expense_items:
+        marked_islr_items = [it for it in purchase.expense_items if it.get("applies_islr") is True]
+        if marked_islr_items:
+            islr_base_orig = sum(
+                max(
+                    0.0,
+                    float(it.get("quantity", 1) or 0) * float(it.get("unit_price", 0) or 0)
+                    - float(it.get("discount", 0) or 0),
+                )
+                for it in marked_islr_items
+            )
+            islr_base_val = round(islr_base_orig * factor, 2)
+
     return {
         "orig_cur": cur,
         "display_cur": display_cur,
@@ -754,7 +793,7 @@ def _compute_purchase_fiscal_breakdown(
         "iva_ret_pct": iva_ret_pct,
         "aliquot_pct": aliquot_pct,
         "islr_ret": islr_ret_val,
-        "islr_base": round(exempt_val + taxable_val, 2) if (exempt_val > 0 or taxable_val > 0) else max(0.0, round(gross_val - tax_val, 2)),
+        "islr_base": islr_base_val,
         "ret_date": ret_date,
     }
 
@@ -829,11 +868,28 @@ def _build_retention_signatures_block(
     styles: Dict[str, ParagraphStyle],
     usable_w: float,
     legal_note: str,
+    include_signatures: bool = True,
 ) -> List[Any]:
     """
-    Renders the corporate two-column signature/stamp footer + SENIAT legal note.
+    Renders the corporate two-column signature/stamp footer (when include_signatures=True) + SENIAT legal note.
     Left column displays the configured digital signature/stamp PNG (if available).
     """
+    note_box = Table(
+        [[Paragraph(f"<i>{xml_escape(legal_note)}</i>", styles["legal_note"])]],
+        colWidths=[usable_w],
+    )
+    note_box.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F3F4F6")),
+        ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#D1D5DB")),
+        ("LEFTPADDING", (0, 0), (-1, -1), 8),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+    ]))
+
+    if not include_signatures:
+        return [note_box]
+
     prov = purchase.provider
     prov_name = prov.name if prov else "Proveedor / Sujeto Retenido"
     prov_ruc = (prov.ruc if prov else None) or ""
@@ -877,19 +933,6 @@ def _build_retention_signatures_block(
         ("VALIGN", (0, 1), (-1, -1), "TOP"),
         ("TOPPADDING", (0, 0), (-1, -1), 2),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-    ]))
-
-    note_box = Table(
-        [[Paragraph(f"<i>{xml_escape(legal_note)}</i>", styles["legal_note"])]],
-        colWidths=[usable_w],
-    )
-    note_box.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F3F4F6")),
-        ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#D1D5DB")),
-        ("LEFTPADDING", (0, 0), (-1, -1), 8),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-        ("TOPPADDING", (0, 0), (-1, -1), 5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
     ]))
 
     return [sig_tbl, Spacer(1, 10), note_box]
@@ -1011,6 +1054,7 @@ def _build_iva_retention_page_pdf(
     purchase: InventoryPurchase,
     fiscal: Dict[str, Any],
     comp: Dict[str, Any],
+    include_signatures: bool = True,
 ) -> bytes:
     """
     Página 1 del Comprobante de Retención oficial:
@@ -1148,7 +1192,7 @@ def _build_iva_retention_page_pdf(
         ("RIGHTPADDING", (0, 0), (-1, -1), 4),
     ]))
     story.append(detail_tbl)
-    story.append(Spacer(1, 28))
+    story.append(Spacer(1, 28 if include_signatures else 16))
 
     # Footer Signatures + Legal Note
     story.extend(
@@ -1158,6 +1202,7 @@ def _build_iva_retention_page_pdf(
             styles=st,
             usable_w=usable_w,
             legal_note="Este comprobante se emite en función a lo establecido en el artículo 16 de la Providencia Administrativa N° SNAT/2015/0049.",
+            include_signatures=include_signatures,
         )
     )
 
@@ -1169,6 +1214,7 @@ def _build_islr_retention_page_pdf(
     purchase: InventoryPurchase,
     fiscal: Dict[str, Any],
     comp: Dict[str, Any],
+    include_signatures: bool = True,
 ) -> bytes:
     """
     Página 2 del Comprobante de Retención oficial:
@@ -1306,7 +1352,7 @@ def _build_islr_retention_page_pdf(
         ("RIGHTPADDING", (0, 0), (-1, -1), 5),
     ]))
     story.append(detail_tbl)
-    story.append(Spacer(1, 28))
+    story.append(Spacer(1, 28 if include_signatures else 16))
 
     # Footer Signatures + Legal Note
     story.extend(
@@ -1316,6 +1362,7 @@ def _build_islr_retention_page_pdf(
             styles=st,
             usable_w=usable_w,
             legal_note="Comprobante emitido de conformidad con el artículo 24 del Reglamento Parcial de la Ley de Impuesto Sobre la Renta en Materia de Retenciones (Decreto N° 1.808).",
+            include_signatures=include_signatures,
         )
     )
 
@@ -1328,6 +1375,7 @@ def build_retention_certificate_pdf(
     linked_notes: Optional[List[InventoryPurchase]] = None,
     company_fiscal: Optional[Dict[str, Any]] = None,
     fallback_bcv_rate: Optional[float] = None,
+    include_signatures: bool = True,
 ) -> bytes:
     """
     Genera el PDF oficial del Comprobante de Retención (1 o 2 páginas según aplique):
@@ -1339,12 +1387,12 @@ def build_retention_certificate_pdf(
     writer = PdfWriter()
 
     if float(purchase.iva_retention or 0.0) > 0.0:
-        iva_pdf = _build_iva_retention_page_pdf(purchase, fiscal, comp)
+        iva_pdf = _build_iva_retention_page_pdf(purchase, fiscal, comp, include_signatures=include_signatures)
         for page in PdfReader(io.BytesIO(iva_pdf)).pages:
             writer.add_page(page)
 
     if float(purchase.islr_retention or 0.0) > 0.0:
-        islr_pdf = _build_islr_retention_page_pdf(purchase, fiscal, comp)
+        islr_pdf = _build_islr_retention_page_pdf(purchase, fiscal, comp, include_signatures=include_signatures)
         for page in PdfReader(io.BytesIO(islr_pdf)).pages:
             writer.add_page(page)
 
@@ -1415,13 +1463,14 @@ def build_accounting_packet_pdf(
                     sub_label=f"Fecha entrega: {_fmt_date(note.invoice_date)} · Proveedor: {prov_name}",
                 )
 
-    # 5. Official Generated Retention Certificate(s) (IVA / ISLR) appended automatically at the end
+    # 5. Official Generated Retention Certificate(s) (IVA / ISLR) appended automatically at the end (without signature blocks in Carpeta Contable)
     if include_retention and can_generate_retention_certificate(purchase):
         ret_bytes = build_retention_certificate_pdf(
             purchase,
             linked_notes,
             company_fiscal=company_fiscal,
             fallback_bcv_rate=fallback_bcv_rate,
+            include_signatures=False,
         )
         ret_reader = PdfReader(io.BytesIO(ret_bytes))
         for page in ret_reader.pages:
@@ -1913,24 +1962,7 @@ def _build_payment_voucher_cover_pdf(
     tr_tbl.setStyle(TableStyle(tr_style))
     story.append(tr_tbl)
 
-    # Signature Block
-    story.append(Spacer(1, 34))
-    sig_rows = [
-        ["____________________________", "____________________________", "____________________________"],
-        [
-            Paragraph("<b>Elaborado por</b><br/><font size=7.5 color='#6B7280'>Administración</font>", ParagraphStyle("SigC", parent=cell_style, alignment=1)),
-            Paragraph("<b>Revisado / Aprobado por</b><br/><font size=7.5 color='#6B7280'>Gerencia / Finanzas</font>", ParagraphStyle("SigC2", parent=cell_style, alignment=1)),
-            Paragraph("<b>Recibido Conforme</b><br/><font size=7.5 color='#6B7280'>Proveedor / Beneficiario</font>", ParagraphStyle("SigC3", parent=cell_style, alignment=1)),
-        ],
-    ]
-    sig_tbl = Table(sig_rows, colWidths=[2.46 * inch, 2.46 * inch, 2.46 * inch])
-    sig_tbl.setStyle(TableStyle([
-        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-        ("TOPPADDING", (0, 0), (-1, -1), 4),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-    ]))
-    story.append(sig_tbl)
-    story.append(Spacer(1, 10))
+    story.append(Spacer(1, 18))
     story.append(Paragraph(
         f"Generado automáticamente por ArreguiHub el {datetime.now().strftime('%d/%m/%Y %H:%M')}.",
         ParagraphStyle("FooterNote", parent=sub_style, fontSize=7.5, alignment=1),

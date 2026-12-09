@@ -4,6 +4,7 @@ import json
 from datetime import datetime
 from fastapi import FastAPI, Depends, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse
 from sqlmodel import Session
@@ -24,6 +25,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 from .db import engine, AuditLog, ActionType
 
@@ -93,7 +95,7 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 from .api.v1 import (
     inventory, auth, users, services, 
     system, operational, dashboard, 
-    economy, whatsapp, receivables
+    economy, whatsapp, receivables, fiscal_books
 )
 from .scheduler import setup_scheduler
 
@@ -117,3 +119,4 @@ app.include_router(dashboard.router, prefix=f"{settings.API_V1_STR}/dashboard", 
 app.include_router(economy.router, prefix=f"{settings.API_V1_STR}/economy", tags=["economy"])
 app.include_router(whatsapp.router, prefix=f"{settings.API_V1_STR}/whatsapp", tags=["whatsapp"])
 app.include_router(receivables.router, prefix=f"{settings.API_V1_STR}/receivables", tags=["receivables"])
+app.include_router(fiscal_books.router, prefix=f"{settings.API_V1_STR}/fiscal-books", tags=["fiscal-books"])
